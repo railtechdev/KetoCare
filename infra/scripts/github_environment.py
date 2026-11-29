@@ -63,6 +63,8 @@ LEGACY_REPOSITORY_VARIABLES = (
     "TZ",
     "WEB_ORIGIN",
 )
+#: Свои секреты монитора доступности (.github/workflows/uptime.yml).
+MONITOR_SECRETS = ("UPTIME_BOT_TOKEN", "UPTIME_MONITOR_TOKEN")
 OWNER = "ketocare"
 
 
@@ -190,6 +192,15 @@ def finish(args: argparse.Namespace) -> None:
         absent = [f"{prefix}_{field}" for field in DEPLOY_FIELDS if f"{prefix}_{field}" not in have]
         if absent:
             sys.exit(f"не заведены: {', '.join(absent)} — удалять рано")
+    # Монитор доступности берёт токены бота и ручки ИИ из `UPTIME_*`, а без них —
+    # из прежних секретов. Удаление прежних без своих ослепило бы его проверки
+    # бота и ИИ молча: остальные проверки зелёные, и пропажу никто не заметит.
+    blind = [name for name in MONITOR_SECRETS if name not in have]
+    if blind:
+        sys.exit(
+            f"не заведены {', '.join(blind)} — без них монитор перестанет проверять "
+            "бота и ИИ; значения берутся с боевого сервера (docs/MIGRATION_2026-11.md)"
+        )
     for label in sorted(have & set(LEGACY_REPOSITORY_NAMES)):
         if not args.dry_run:
             gh("secret", "delete", label)

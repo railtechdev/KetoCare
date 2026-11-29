@@ -19,10 +19,14 @@ name: Uptime
 
 on:
   schedule:
-    # GitHub запускает расписание с задержкой в минуты и при нагрузке может
-    # пропустить запуск — монитор это переживает, отказ всё равно заметит
-    # следующий прогон.
-    - cron: "*/15 * * * *"
+    # GitHub запускает расписание с задержкой и при нагрузке пропускает
+    # запуски. Замер 22–29.11.2026: из 96 запусков в сутки доходили 2–3, то
+    # есть упавший сервер мог оставаться незамеченным часами. Минуты сдвинуты
+    # с начала часа — на него приходится пик нагрузки GitHub, — но частоту
+    # это не гарантирует: частая проверка снаружи — внешний монитор
+    # (docs/DEPLOY.md, «Монитор доступности»), этот прогон — глубокая
+    # проверка (бот, ИИ, сроки сертификатов).
+    - cron: "7,22,37,52 * * * *"
   workflow_dispatch:
     inputs:
       environment:
@@ -73,17 +77,15 @@ jobs:
     env:
       ENVIRONMENT: ${{ inputs.environment || 'test' }}
       LABEL: ${{ (inputs.environment || 'test') == 'test' && 'uptime' || format('uptime-{0}', inputs.environment) }}
-      # Адреса по умолчанию — переменные репозитория `UPTIME_*`: с двумя
-      # окружениями выката (ADR-0095) адреса и секреты приложения живут в
-      # окружениях GitHub, а монитор окружением не пользуется намеренно —
-      # задача с `environment:` каждые пятнадцать минут писала бы запись о
-      # «выкате». Прежние имена переменных остаются запасными.
+      # Адреса по умолчанию — переменные репозитория `UPTIME_*` (ADR-0095):
+      # секретов и адресов приложения в GitHub нет, они на серверах. Без
+      # переменных монитор смотрит на боевой ketocare.uz.
       # Другому окружению адреса по умолчанию не подставляются: проверка
       # одного сервера по адресам другого отвечала бы «всё в порядке» про
       # чужую машину.
-      LANDING_URL: ${{ inputs.landing_url || ((inputs.environment || 'test') == 'test' && (vars.UPTIME_LANDING_URL || vars.LANDING_SITE_URL || 'https://ketocare.railtech.uz/') || '') }}
-      APP_URL: ${{ inputs.app_url || ((inputs.environment || 'test') == 'test' && (vars.UPTIME_APP_URL || vars.PUBLIC_APP_URL || 'https://app.ketocare.railtech.uz/') || '') }}
-      MINIAPP_URL: ${{ inputs.miniapp_url || ((inputs.environment || 'test') == 'test' && (vars.UPTIME_MINIAPP_URL || vars.MINIAPP_ORIGIN || 'https://tma.ketocare.railtech.uz/') || '') }}
+      LANDING_URL: ${{ inputs.landing_url || ((inputs.environment || 'test') == 'test' && (vars.UPTIME_LANDING_URL || 'https://ketocare.uz/') || '') }}
+      APP_URL: ${{ inputs.app_url || ((inputs.environment || 'test') == 'test' && (vars.UPTIME_APP_URL || 'https://app.ketocare.uz/') || '') }}
+      MINIAPP_URL: ${{ inputs.miniapp_url || ((inputs.environment || 'test') == 'test' && (vars.UPTIME_MINIAPP_URL || 'https://tma.ketocare.uz/') || '') }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
     steps:

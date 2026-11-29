@@ -309,7 +309,7 @@ class TestWorkflow:
     def test_runs_the_script_on_schedule_and_files_issues(self) -> None:
         workflow = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
         triggers = workflow[True]  # YAML 1.1 читает ключ `on` как True
-        assert triggers["schedule"][0]["cron"] == "*/15 * * * *"
+        assert triggers["schedule"][0]["cron"] == "7,22,37,52 * * * *"
         assert "workflow_dispatch" in triggers and "workflow_call" in triggers
 
         job = workflow["jobs"]["check"]
