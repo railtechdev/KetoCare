@@ -524,3 +524,52 @@ class TestProductionGate:
 
         assert result.returncode == 0
         assert "allow_untested" in result.stdout
+
+
+class TestFinishKeepsTheMonitorSighted:
+    """`github_environment.py --finish` не ослепляет монитор доступности.
+
+    Монитор берёт токены бота и ручки ИИ из `UPTIME_*`, а без них — из прежних
+    секретов. 30.11.2026 удаление прежних едва не прошло без своих: проверки
+    бота и ИИ выключились бы молча, остальные остались бы зелёными.
+    """
+
+    @staticmethod
+    def _module() -> object:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "github_environment", _ROOT / "infra" / "scripts" / "github_environment.py"
+        )
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def _finish(self, monkeypatch: pytest.MonkeyPatch, secrets: set[str]) -> None:
+        import argparse
+
+        module = self._module()
+        listed = {"secret": secrets, "variable": {"TZ"}}
+        monkeypatch.setattr(module, "existing", lambda kind: listed[kind])
+        module.finish(argparse.Namespace(dry_run=True))  # type: ignore[attr-defined]
+
+    @staticmethod
+    def _deploy_access() -> set[str]:
+        fields = ("DEPLOY_HOST", "DEPLOY_USER", "DEPLOY_KNOWN_HOSTS", "DEPLOY_SSH_KEY")
+        return {f"{prefix}_{field}" for prefix in ("DEMO", "PROD") for field in fields}
+
+    def test_refuses_without_monitor_secrets(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        with pytest.raises(SystemExit, match="UPTIME_BOT_TOKEN"):
+            self._finish(monkeypatch, self._deploy_access() | {"BOT_TOKEN", "MONITOR_TOKEN"})
+
+    def test_removes_old_secrets_when_monitor_has_its_own(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        own = {"UPTIME_BOT_TOKEN", "UPTIME_MONITOR_TOKEN"}
+        self._finish(monkeypatch, self._deploy_access() | own | {"BOT_TOKEN"})
+
+        out = capsys.readouterr().out
+        assert "убран секрет BOT_TOKEN" in out
+        assert "UPTIME_" not in out
+        assert "убрана переменная TZ" in out
