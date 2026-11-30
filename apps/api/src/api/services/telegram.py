@@ -35,6 +35,21 @@ async def bot_username(session: AsyncSession) -> str:
     return (await stored_bot.credentials(session, get_settings())).username
 
 
+def launch_signer(bot: stored_bot.BotCredentials) -> int | None:
+    """Чью подпись Telegram требовать у запуска Mini App (ADR-0096).
+
+    Ключ из кабинета знает администратор, и подпись HMAC по нему он посчитал
+    бы сам — за любого родителя. Поэтому для такого ключа запуск обязан нести
+    подпись Ed25519 самого Telegram, а при неизвестном номере бота вход закрыт
+    (номер `0` не совпадёт ни с одной подписью). Ключ из окружения знает только
+    тот, кто обслуживает сервер, — там остаётся HMAC.
+    """
+
+    if bot.source != "admin":
+        return None
+    return bot.bot_id or 0
+
+
 def build_deep_link(code: str, username: str) -> str | None:
     """`https://t.me/<бот>?start=<код>` — ссылка, которую родитель нажимает с телефона.
 
@@ -194,7 +209,7 @@ async def issue_miniapp_session(
     bot = await stored_bot.credentials(session, get_settings())
 
     try:
-        parsed = parse_init_data(init_data, bot_token=bot.token)
+        parsed = parse_init_data(init_data, bot_token=bot.token, telegram_bot_id=launch_signer(bot))
     except InitDataError as exc:
         raise ApiError(ErrorCode.UNAUTHORIZED, "Telegram не подтвердил запуск.") from exc
 

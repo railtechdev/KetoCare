@@ -43,6 +43,9 @@ class BotCredentials:
     token: str = field(repr=False)
     username: str
     source: Source | None
+    #: The bot's id as Telegram reported it — known for a token typed in the
+    #: cabinet; the Mini App launch is then checked by Telegram's own signature.
+    bot_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -123,7 +126,9 @@ async def credentials(session: AsyncSession, settings: Settings) -> BotCredentia
 
     own = _stored(await _row(session), settings)
     if own is not None and own.token:
-        return BotCredentials(token=own.token, username=own.username, source="admin")
+        return BotCredentials(
+            token=own.token, username=own.username, source="admin", bot_id=own.bot_id
+        )
     if settings.bot_token:
         return BotCredentials(
             token=settings.bot_token, username=settings.bot_username.lstrip("@"), source="env"

@@ -6,6 +6,8 @@ import asyncio
 
 import httpx
 import pytest
+from aiogram.exceptions import TelegramUnauthorizedError
+from aiogram.methods import GetMe
 
 from bot import credentials, main
 from bot.config import BotSettings
@@ -133,18 +135,30 @@ class TestWaitForChange:
 
 
 class _Dispatcher:
-    """Stands in for aiogram's: polls until stopped, remembers each bot."""
+    """Stands in for aiogram's: polls until stopped, remembers each bot.
 
-    def __init__(self) -> None:
+    `stop_polling` before the startup hook ran is lost — as in aiogram, which
+    clears its stop signal when polling begins.
+    """
+
+    def __init__(self, *, start_delay: float = 0) -> None:
         self.started: list[str] = []
+        self._delay = start_delay
         self._stop = asyncio.Event()
+        self._running = False
 
-    async def start_polling(self, bot) -> None:
-        self.started.append(bot.token)
+    async def start_polling(self, bot, **kwargs) -> None:
+        await asyncio.sleep(self._delay)
+        self._running = True
         self._stop.clear()
+        self.started.append(bot.token)
+        await main._mark_polling_started(**kwargs)
         await self._stop.wait()
+        self._running = False
 
     async def stop_polling(self) -> None:
+        if not self._running:
+            raise RuntimeError("Polling is not started")
         self._stop.set()
 
 
@@ -160,31 +174,90 @@ class TestPollUntilChanged:
     def _settings(self) -> BotSettings:
         return BotSettings(bot_token="", bot_api_token=SERVICE)  # type: ignore[call-arg]
 
+    async def _poll(self, dp, handler, stop: asyncio.Event | None = None):
+        async with _client(handler) as client:
+            return await asyncio.wait_for(
+                main.poll_until_changed(
+                    dp,
+                    credentials.Credentials(OLD, "api"),
+                    http=client,
+                    settings=self._settings(),
+                    stop=stop or asyncio.Event(),
+                ),
+                timeout=5,
+            )
+
     async def test_a_replaced_token_stops_polling_and_hands_over_the_new_one(self):
         dp = _Dispatcher()
         handler, _ = _answers(OLD, NEW)
-        async with _client(handler) as client:
-            outcome = await main.poll_until_changed(
-                dp,  # type: ignore[arg-type]
-                credentials.Credentials(OLD, "api"),
-                http=client,
-                settings=self._settings(),
-            )
+
+        outcome = await self._poll(dp, handler)
+
+        assert dp.started == [OLD]
+        assert isinstance(outcome, credentials.Credentials) and outcome.token == NEW
+
+    async def test_a_change_before_polling_began_still_stops_it(self):
+        """The review's case: the change arrives while polling is starting."""
+
+        dp = _Dispatcher(start_delay=0.05)
+        handler, _ = _answers(NEW)
+
+        outcome = await self._poll(dp, handler)
+
         assert dp.started == [OLD]
         assert isinstance(outcome, credentials.Credentials) and outcome.token == NEW
 
     async def test_polling_that_ends_by_itself_means_stop(self):
         class Stopping(_Dispatcher):
-            async def start_polling(self, bot) -> None:
+            async def start_polling(self, bot, **kwargs) -> None:
                 self.started.append(bot.token)
 
-        dp = Stopping()
         handler, _ = _answers(OLD)
+
+        assert await self._poll(Stopping(), handler) is main.STOP
+
+    async def test_a_signal_stops_polling(self):
+        stop = asyncio.Event()
+        dp = _Dispatcher()
+        handler, _ = _answers(OLD)
+        asyncio.get_running_loop().call_later(0.05, stop.set)
+
+        assert await self._poll(dp, handler, stop) is main.STOP
+        assert dp.started == [OLD]
+
+    async def test_a_rejected_token_waits_for_a_replacement(self):
+        class Rejected(_Dispatcher):
+            async def start_polling(self, bot, **kwargs) -> None:
+                raise TelegramUnauthorizedError(method=GetMe(), message="Unauthorized")
+
+        handler, _ = _answers(OLD, OLD, NEW)
+
+        outcome = await self._poll(Rejected(), handler)
+
+        assert isinstance(outcome, credentials.Credentials) and outcome.token == NEW
+
+
+class TestWaitForToken:
+    async def test_a_signal_ends_the_wait(self, monkeypatch):
+        monkeypatch.setattr(credentials, "IDLE_INTERVAL_S", 0)
+        stop = asyncio.Event()
+        stop.set()
+        handler, _ = _answers(None)
+        settings = BotSettings(bot_token="", bot_api_token=SERVICE)  # type: ignore[call-arg]
+
         async with _client(handler) as client:
-            outcome = await main.poll_until_changed(
-                dp,  # type: ignore[arg-type]
-                credentials.Credentials(OLD, "api"),
-                http=client,
-                settings=self._settings(),
-            )
+            outcome = await asyncio.wait_for(main.wait_for_token(client, settings, stop), 5)
+
         assert outcome is main.STOP
+
+    async def test_a_token_ends_the_wait(self, monkeypatch):
+        monkeypatch.setattr(credentials, "IDLE_INTERVAL_S", 0)
+        handler, _ = _answers(None, NEW)
+        settings = BotSettings(bot_token="", bot_api_token=SERVICE)  # type: ignore[call-arg]
+
+        async with _client(handler) as client:
+            outcome = await asyncio.wait_for(
+                main.wait_for_token(client, settings, asyncio.Event()), 5
+            )
+
+        assert isinstance(outcome, credentials.Credentials) and outcome.token == NEW
