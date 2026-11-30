@@ -36,14 +36,22 @@ def test_missing_token_names_the_field(capsys):
     # 78 — EX_CONFIG: ошибка конфигурации, а не сбой программы.
     assert exit_info.value.code == 78
     message = capsys.readouterr().err
-    assert "BOT_TOKEN" in message, "человек должен узнать, чего именно не хватает"
-    assert "BOT_API_TOKEN" in message
+    assert "BOT_API_TOKEN" in message, "человек должен узнать, чего именно не хватает"
+
+
+def test_bot_token_is_optional(monkeypatch):
+    """Токен BotFather вводят в кабинете (ADR-0096): без переменной бот ждёт его,
+    а не падает при каждом перезапуске."""
+
+    monkeypatch.setenv("BOT_API_TOKEN", SECRET)
+
+    assert load_settings().bot_token == ""
 
 
 def test_secret_value_never_reaches_the_log(monkeypatch, capsys):
-    """Заполнен сервисный токен, не заполнен токен BotFather — ровно случай стенда."""
+    """Заполнен токен BotFather, не заполнен сервисный: значения в выводе нет."""
 
-    monkeypatch.setenv("BOT_API_TOKEN", SECRET)
+    monkeypatch.setenv("BOT_TOKEN", SECRET)
 
     with pytest.raises(SystemExit):
         load_settings()

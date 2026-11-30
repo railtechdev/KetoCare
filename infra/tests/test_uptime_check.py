@@ -73,6 +73,9 @@ class Stand:
     seen_logins: list[dict[str, str]] = field(default_factory=list)
     ai_health: tuple[int, dict[str, object]] = field(default_factory=lambda: (200, _ai()))
     seen_ai_auth: list[str] = field(default_factory=list)
+    #: `None` — a stand released before ADR-0096, without `/health/bot`.
+    bot_health: tuple[int, dict[str, object]] | None = None
+    seen_bot_auth: list[str] = field(default_factory=list)
 
     def next_page(self) -> int:
         return self.pages.pop(0) if len(self.pages) > 1 else self.pages[0]
@@ -104,6 +107,15 @@ def _handler(stand: Stand) -> type[BaseHTTPRequestHandler]:
                     self._send(401, {"error": {"code": "unauthorized"}})
                 else:
                     self._send(*stand.ai_health)
+            elif self.path == "/api/v1/health/bot":
+                presented = self.headers.get("Authorization", "")
+                stand.seen_bot_auth.append(presented)
+                if stand.bot_health is None:
+                    self._send(404, {})
+                elif presented != f"Bearer {_MONITOR_TOKEN}":
+                    self._send(401, {"error": {"code": "unauthorized"}})
+                else:
+                    self._send(*stand.bot_health)
             elif self.path.startswith("/bot"):
                 self._send(401, {"ok": False, "description": "Unauthorized"})
             else:
@@ -465,3 +477,63 @@ class TestAiHealth:
         assert result.returncode == 1
         assert "::add-mask::" not in result.stdout + report
         assert "@owner" not in result.stdout + report
+
+
+def _bot(**overrides: object) -> dict[str, object]:
+    """Ответ `/health/bot` той формы, что пинит `apps/api/tests/test_admin_telegram_bot.py`."""
+
+    body: dict[str, object] = {
+        "configured": True,
+        "source": "admin",
+        "token_valid": True,
+        "username": "ketocare_new_bot",
+        "webhook_set": False,
+        "pending_updates": 0,
+        "error": None,
+    }
+    body.update(overrides)
+    return body
+
+
+class TestBotOnTheStand:
+    """Бот из кабинета (ADR-0096): монитор спрашивает стенд, а не свою копию токена."""
+
+    def test_the_stand_answers_for_its_bot(self, make_stand: MakeStand, tmp_path: Path) -> None:
+        stand = make_stand(Stand(bot_health=(200, _bot())))
+
+        result, report = _run(stand, tmp_path, bot=False, monitor=_MONITOR_TOKEN)
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "ok   бот: бот @ketocare_new_bot забирает обновления" in result.stdout
+        assert stand.stand.seen_bot_auth[0] == f"Bearer {_MONITOR_TOKEN}"
+        assert _MONITOR_TOKEN not in report
+
+    @pytest.mark.parametrize(
+        ("body", "words"),
+        [
+            (_bot(configured=False), "нет бота"),
+            (_bot(token_valid=False), "не принимает токен"),
+            (_bot(error="ConnectError"), "не дозвался до Telegram (ConnectError)"),
+            (_bot(webhook_set=True), "webhook"),
+            (_bot(pending_updates=500), "ждут 500 обновлений"),
+        ],
+    )
+    def test_a_broken_bot_fails(
+        self, make_stand: MakeStand, tmp_path: Path, body: dict[str, object], words: str
+    ) -> None:
+        stand = make_stand(Stand(bot_health=(200, body)))
+
+        result, report = _run(stand, tmp_path, bot=False, monitor=_MONITOR_TOKEN)
+
+        assert result.returncode != 0
+        assert words in report
+
+    def test_an_older_stand_is_checked_with_the_own_token(
+        self, make_stand: MakeStand, tmp_path: Path
+    ) -> None:
+        stand = make_stand(Stand(bot_health=None))
+
+        result, _ = _run(stand, tmp_path, bot=True, monitor=_MONITOR_TOKEN)
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "бот @ketocare_test_bot забирает обновления" in result.stdout

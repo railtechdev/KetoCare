@@ -83,6 +83,7 @@ export const SECTIONS_BY_ROLE: Record<Role, readonly string[]> = {
     // администратор не видит: к клиническому содержимому доступа у него нет.
     "productArticles",
     "letterhead",
+    "integrations",
     "audit",
     "profile",
   ],

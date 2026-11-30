@@ -1,4 +1,4 @@
-"""`/health/ai` — состояние ИИ-подсистемы для монитора доступности.
+"""`/health/ai` и `/health/bot` — состояние ИИ и бота для монитора доступности.
 
 Читает её только `infra/scripts/uptime_check.py` (`.github/workflows/uptime.yml`),
 поэтому ручка устроена не как остальные:
@@ -30,7 +30,9 @@ from core.config import get_settings
 from ..deps.auth import SessionDep
 from ..errors import ApiError, ErrorCode
 from ..schemas_health import AiHealth
+from ..schemas_telegram_bot import BotHealth
 from ..services import ai_health as ai_health_service
+from ..services import telegram_bot as telegram_bot_service
 
 #: Короче — ручка выключена: токен такой длины подбирается.
 MONITOR_TOKEN_MIN_LENGTH = 32
@@ -68,3 +70,10 @@ router = APIRouter(
 @router.get("/ai", response_model=AiHealth, summary="Состояние ИИ-подсистемы")
 async def health_ai(session: SessionDep) -> AiHealth:
     return await ai_health_service.ai_health(session, get_settings())
+
+
+@router.get("/bot", response_model=BotHealth, summary="Состояние Telegram-бота")
+async def health_bot(session: SessionDep) -> BotHealth:
+    """The bot in effect — the cabinet's or the environment's (ADR-0096)."""
+
+    return await telegram_bot_service.health(session, get_settings())

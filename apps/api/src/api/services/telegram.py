@@ -12,6 +12,7 @@ import uuid
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core import languages
+from core import telegram_bot as stored_bot
 from core.config import get_settings
 from core.models import TelegramAccount
 from core.models.enums import UserRole
@@ -28,14 +29,20 @@ from . import languages as languages_service
 from .telegram_initdata import InitDataError, parse_init_data
 
 
-def build_deep_link(code: str) -> str | None:
+async def bot_username(session: AsyncSession) -> str:
+    """Имя действующего бота: из кабинета, иначе из окружения (ADR-0096)."""
+
+    return (await stored_bot.credentials(session, get_settings())).username
+
+
+def build_deep_link(code: str, username: str) -> str | None:
     """`https://t.me/<бот>?start=<код>` — ссылка, которую родитель нажимает с телефона.
 
-    Без настроенного `BOT_USERNAME` возвращает None: показать ссылку на
-    несуществующего бота хуже, чем показать один только код.
+    Без имени бота возвращает None: показать ссылку на несуществующего бота
+    хуже, чем показать один только код.
     """
 
-    username = get_settings().bot_username.lstrip("@")
+    username = username.lstrip("@")
     if not username:
         return None
     return f"https://t.me/{username}?start={code}"
@@ -184,10 +191,10 @@ async def issue_miniapp_session(
     остальные дети приходят списком для переключателя.
     """
 
-    settings = get_settings()
+    bot = await stored_bot.credentials(session, get_settings())
 
     try:
-        parsed = parse_init_data(init_data, bot_token=settings.bot_token)
+        parsed = parse_init_data(init_data, bot_token=bot.token)
     except InitDataError as exc:
         raise ApiError(ErrorCode.UNAUTHORIZED, "Telegram не подтвердил запуск.") from exc
 

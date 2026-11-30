@@ -22,6 +22,10 @@ APP = "https://tma.example.uz/"
 TZ = ZoneInfo("Asia/Tashkent")
 
 
+async def _env_token(settings: Any) -> str:
+    return str(settings.bot_token)
+
+
 class TestReminderButtons:
     @pytest.mark.parametrize(
         ("kind", "action"),
@@ -189,6 +193,8 @@ class TestNotificationsCarryTheAppButton:
             yield object()
 
         monkeypatch.setattr(notify, "get_sessionmaker", lambda: fake_session)
+        # The token is read from the cabinet through the database (ADR-0096).
+        monkeypatch.setattr(notify, "effective_bot_token", _env_token)
 
         async def links(session, patient_id):
             return [SimpleNamespace(chat_id=10, revoked_at=None, parent_id=None)]

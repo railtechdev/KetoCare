@@ -438,14 +438,14 @@ class TestStandby:
         assert "up -d" in calls
         assert "stop bot worker" not in calls
 
-    def test_server_without_a_bot_token_starts_everything_but_the_bot(self, tmp_path: Path) -> None:
-        """Без токена бот падает на старте и перезапускается по кругу."""
+    def test_server_without_a_bot_token_starts_the_bot_too(self, tmp_path: Path) -> None:
+        """Токен вводят в кабинете (ADR-0096): бот без него ждёт, а не падает,
+        и остановленный выкатом бот не увидел бы токена, введённого потом."""
 
         calls = _deploy(tmp_path, standby=False, bot_token="")
 
-        assert "up -d postgres redis api worker" in calls
-        assert "stop bot" in calls
-        assert "up -d" not in calls
+        assert "up -d" in calls
+        assert "stop bot" not in calls
 
 
 # --- 3. боевой: только проверенный коммит из main ---------------------------------

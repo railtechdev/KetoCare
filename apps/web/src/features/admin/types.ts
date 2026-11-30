@@ -33,6 +33,8 @@ export const ADMIN_SECTIONS = [
   "productArticles",
   // Логотип, название и реквизиты клиники на документах (ADR-0092).
   "letterhead",
+  // Telegram-бот и другие внешние сервисы (ADR-0096).
+  "integrations",
   "audit",
 ] as const;
 

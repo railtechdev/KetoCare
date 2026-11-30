@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from typing import Any
@@ -25,7 +26,7 @@ from aiogram.types import (
 )
 from redis.asyncio import Redis
 
-from . import i18n, texts
+from . import credentials, i18n, texts
 from .api import BotApi
 from .config import BotSettings, load_settings
 from .handlers import fallback, records, scenarios, start
@@ -170,6 +171,54 @@ def build_storage(redis: Redis) -> RedisStorage:
     return RedisStorage(redis, state_ttl=FSM_TTL, data_ttl=FSM_TTL)
 
 
+#: `poll_until_changed` ended because the process is asked to stop (SIGTERM).
+STOP = object()
+
+
+async def poll_until_changed(
+    dp: Dispatcher,
+    current: credentials.Credentials,
+    *,
+    http: httpx.AsyncClient,
+    settings: BotSettings,
+) -> credentials.Credentials | None | object:
+    """Poll with `current` until the token in effect changes or the process stops.
+
+    Returns the new credentials (`None` — no token any more), or `STOP`. The
+    dispatcher is reused: its routers can be attached only once, and aiogram
+    lets the same dispatcher start polling again after `stop_polling`.
+    """
+
+    bot = Bot(token=current.token)
+    watcher = asyncio.create_task(
+        credentials.wait_for_change(
+            http,
+            service_token=settings.bot_api_token,
+            env_token=settings.bot_token,
+            current=current,
+        )
+    )
+    polling: asyncio.Task[None] | None = None
+    try:
+        await setup_bot_profile(bot, settings)
+        polling = asyncio.create_task(dp.start_polling(bot))
+        done, _ = await asyncio.wait({polling, watcher}, return_when=asyncio.FIRST_COMPLETED)
+        if watcher in done:
+            logger.info("bot_token_changed", source=(watcher.result() or credentials.NONE).source)
+            with contextlib.suppress(RuntimeError):  # polling may not have started yet
+                await dp.stop_polling()
+            await polling
+            return watcher.result()
+        # Polling ended by itself: a signal, or an error to report as it is.
+        polling.result()
+        return STOP
+    finally:
+        watcher.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await watcher
+        await bot.session.close()
+
+
 async def main() -> None:
     settings = load_settings()
 
@@ -179,7 +228,6 @@ async def main() -> None:
 
     redis = Redis.from_url(settings.redis_url, decode_responses=True)
     http = httpx.AsyncClient(base_url=settings.bot_api_base_url, timeout=10.0)
-    bot = Bot(token=settings.bot_token)
 
     dp = build_dispatcher(
         storage=build_storage(redis),
@@ -189,11 +237,28 @@ async def main() -> None:
     )
 
     try:
-        await setup_bot_profile(bot, settings)
-        await dp.start_polling(bot)
+        # Токен — из кабинета через API, окружение запасное (ADR-0096). Сменили
+        # бота в кабинете — опрос перезапускается с новым токеном сам.
+        current = await credentials.resolve(
+            http, service_token=settings.bot_api_token, env_token=settings.bot_token
+        )
+        while True:
+            if current is None:
+                logger.info("bot_waiting_for_token")
+                current = await credentials.wait_for_change(
+                    http,
+                    service_token=settings.bot_api_token,
+                    env_token=settings.bot_token,
+                    current=None,
+                    interval=credentials.IDLE_INTERVAL_S,
+                )
+                continue
+            outcome = await poll_until_changed(dp, current, http=http, settings=settings)
+            if outcome is STOP:
+                return
+            current = outcome  # type: ignore[assignment]
     finally:
         await http.aclose()
-        await bot.session.close()
         await redis.aclose()
 
 

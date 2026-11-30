@@ -23,7 +23,7 @@ import pytest_asyncio
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from core import app_settings
+from core import app_settings, telegram_bot
 from core.models.enums import Sex, UserRole
 from core.repositories import patients as patients_repo
 from core.repositories import users as users_repo
@@ -44,8 +44,10 @@ def clear_app_settings_cache():
     тестом в откатываемой транзакции, не должно дожить до следующего теста."""
 
     app_settings.clear_cache()
+    telegram_bot.clear_cache()
     yield
     app_settings.clear_cache()
+    telegram_bot.clear_cache()
 
 
 @pytest_asyncio.fixture

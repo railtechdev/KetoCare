@@ -18,6 +18,7 @@ from __future__ import annotations
 import hmac
 
 from fastapi import Request
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from core.config import get_settings
 
@@ -130,3 +131,22 @@ def assert_route_allowed_for_bot(request: Request) -> None:
     path_format = getattr(route, "path_format", None)
     if path_format is None or (request.method, path_format) not in BOT_ALLOWED_ROUTES:
         raise ApiError(ErrorCode.FORBIDDEN, "Это действие недоступно из Telegram-бота.")
+
+
+#: Headers every proxy in front of the API sets (`infra/nginx/*.conf`).
+PROXY_HEADERS = ("x-forwarded-for", "x-real-ip", "forwarded")
+
+
+def require_direct_request(request: Request) -> None:
+    """Only a caller inside the server's network, never one through the proxy.
+
+    `GET /auth/bot/credentials` hands out the Telegram token (ADR-0096). The bot
+    reaches the API directly (`BOT_API_BASE_URL`, `http://api:8000`), while
+    everything from outside comes through nginx, which always sets
+    `X-Forwarded-For`. So a leaked service token alone still does not give the
+    Telegram token to anyone outside the server. The answer is the one an
+    unknown address gets: there is nothing to see from outside.
+    """
+
+    if any(request.headers.get(name) for name in PROXY_HEADERS):
+        raise StarletteHTTPException(status_code=404)
