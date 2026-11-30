@@ -147,6 +147,10 @@ export const AUDIT_ACTIONS = [
   // попадает, только последние четыре знака.
   "ai_key_replaced",
   "ai_key_removed",
+  // Telegram-бот подключён, заменён или убран в «Интеграциях» (ADR-0096):
+  // в журнале имя бота и последние знаки ключа.
+  "telegram_bot_replaced",
+  "telegram_bot_removed",
   // Подключения к поставщикам и каталог моделей (ADR-0082).
   "ai_provider_added",
   "ai_provider_removed",

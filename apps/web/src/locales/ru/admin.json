@@ -121,6 +121,8 @@
       "language_changed": "Изменён язык",
       "ai_key_replaced": "Замена ключа модели",
       "ai_key_removed": "Ключ модели убран из кабинета",
+      "telegram_bot_replaced": "Подключён или заменён Telegram-бот",
+      "telegram_bot_removed": "Telegram-бот убран из кабинета",
       "ai_budget_warning": "Бюджет моделей заполнен до порога предупреждения",
       "ai_budget_exhausted": "Бюджет моделей исчерпан",
       "ai_provider_added": "Добавлено подключение к поставщику моделей",
