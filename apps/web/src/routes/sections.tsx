@@ -9,6 +9,7 @@ import {
   Inbox,
   ListTree,
   NotebookPen,
+  Megaphone,
   Plug,
   Salad,
   ScrollText,
@@ -187,6 +188,7 @@ export const SECTION_SCREENS: Record<string, SectionScreen> = {
   ai: () => <AdminPage section="ai" />,
   productArticles: () => <AdminPage section="productArticles" />,
   letterhead: () => <AdminPage section="letterhead" />,
+  announcements: () => <AdminPage section="announcements" />,
   integrations: () => <AdminPage section="integrations" />,
   audit: () => <AdminPage section="audit" />,
   child: () => <ChildPage />,
@@ -231,6 +233,7 @@ export const SECTION_ICONS: Record<string, LucideIcon> = {
   dictionaries: ListTree,
   ai: Sparkles,
   letterhead: Stamp,
+  announcements: Megaphone,
   integrations: Plug,
   audit: ScrollText,
   profile: UserRound,
@@ -258,6 +261,7 @@ export type SectionId =
   | "articles"
   | "productArticles"
   | "letterhead"
+  | "announcements"
   | "integrations"
   | "audit"
   | "profile";
@@ -285,6 +289,7 @@ export const SECTION_GROUPS: Record<string, SectionGroup> = {
   ai: "management",
   productArticles: "management",
   letterhead: "management",
+  announcements: "management",
   integrations: "management",
   audit: "management",
   profile: "account",

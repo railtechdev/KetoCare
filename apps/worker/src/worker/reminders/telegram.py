@@ -26,7 +26,18 @@ TELEGRAM_API = "https://api.telegram.org"
 
 
 class TelegramSendError(RuntimeError):
-    """Сообщение не ушло. Разбирается вызывающей стороной, а не глотается."""
+    """Сообщение не ушло. Разбирается вызывающей стороной, а не глотается.
+
+    `status` — HTTP-код ответа Telegram (403 — бот заблокирован человеком),
+    `retry_after` — сколько секунд Telegram просит подождать при 429.
+    """
+
+    def __init__(
+        self, description: str, *, status: int | None = None, retry_after: float | None = None
+    ) -> None:
+        super().__init__(description)
+        self.status = status
+        self.retry_after = retry_after
 
 
 async def send_message(
@@ -63,7 +74,17 @@ async def send_message(
     logger.warning(
         "telegram_send_failed", chat=f"…{str(chat_id)[-4:]}", status=response.status_code
     )
-    raise TelegramSendError(body)
+    raise TelegramSendError(body, status=response.status_code, retry_after=_retry_after(response))
+
+
+def _retry_after(response: httpx.Response) -> float | None:
+    try:
+        payload = response.json()
+    except ValueError:
+        return None
+    parameters = payload.get("parameters") if isinstance(payload, dict) else None
+    value = parameters.get("retry_after") if isinstance(parameters, dict) else None
+    return float(value) if isinstance(value, int | float) else None
 
 
 def _describe(response: httpx.Response) -> str:

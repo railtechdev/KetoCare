@@ -59,6 +59,8 @@ export const AUDIT_ENTITIES = [
   "leads",
   // Настройки из раздела «ИИ» (ADR-0080).
   "app_settings",
+  // Объявления семьям (ADR-0097).
+  "announcements",
   // Предупреждение о бюджете моделей: 80 % и исчерпание (ADR-0081).
   "ai_budget",
   // Статьи помощника (ADR-0093). Клинические видны только фактом, без
@@ -151,6 +153,9 @@ export const AUDIT_ACTIONS = [
   // в журнале имя бота и последние знаки ключа.
   "telegram_bot_replaced",
   "telegram_bot_removed",
+  // Объявление семьям в Telegram (ADR-0097): в записи текст и число получателей.
+  "announcement_sent",
+  "announcement_stopped",
   // Подключения к поставщикам и каталог моделей (ADR-0082).
   "ai_provider_added",
   "ai_provider_removed",

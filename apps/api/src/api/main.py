@@ -14,6 +14,7 @@ from .routers import (
     access_codes,
     admin,
     admin_ai,
+    admin_announcements,
     admin_telegram,
     ai,
     ai_conversations,
@@ -121,6 +122,7 @@ def create_app() -> FastAPI:
     v1.include_router(admin.router)
     v1.include_router(admin_ai.router)
     v1.include_router(admin_telegram.router)
+    v1.include_router(admin_announcements.router)
     v1.include_router(letterhead.router)
     v1.include_router(letterhead.admin_router)
     v1.include_router(knowledge_base.router)
