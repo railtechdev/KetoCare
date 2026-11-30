@@ -4,6 +4,7 @@ import { PageLayout } from "../../components/PageLayout";
 import { ProductArticlesPage } from "../articles/ProductArticlesPage";
 import { CatalogPage } from "../products/CatalogPage";
 import { AiSection } from "./AiSettingsPanel";
+import { AnnouncementsPanel } from "./AnnouncementsPanel";
 import { AuditPanel } from "./AuditPanel";
 import { DictionariesPanel } from "./DictionariesPanel";
 import { LeadsPanel } from "./LeadsPanel";
@@ -65,6 +66,7 @@ export function AdminPage({ section }: { section?: string }) {
         {current === "dictionaries" && <DictionariesPanel chrome="screen" />}
         {current === "ai" && <AiSection />}
         {current === "letterhead" && <LetterheadPanel />}
+        {current === "announcements" && <AnnouncementsPanel />}
         {current === "integrations" && <TelegramBotPanel />}
         {current === "audit" && <AuditPanel chrome="screen" />}
       </div>

@@ -16,6 +16,7 @@ from .accounts import (
     UserBackupCode,
 )
 from .ai_audit import AiConversation, AiJob, AiTrace, AuditLog, DoctorSummary, ReportJob
+from .announcements import Announcement, AnnouncementDelivery
 from .base import Base
 from .clinical import (
     AedDrug,
@@ -60,6 +61,8 @@ from .marketing import Lead
 from .settings import AppSetting
 
 __all__ = [
+    "Announcement",
+    "AnnouncementDelivery",
     "AppSetting",
     "Attachment",
     "Base",

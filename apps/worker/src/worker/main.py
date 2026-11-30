@@ -13,7 +13,7 @@ API. Своя `BaseSettings` у воркера читала только пер�
 
 from typing import Any
 
-from arq import cron
+from arq import cron, func
 from arq.connections import RedisSettings
 
 from core.config import Settings
@@ -25,6 +25,7 @@ from .ai.content import content_draft
 from .ai.parse import parse_free_text
 from .ai.recipe_import import parse_recipe_file
 from .ai.summary import doctor_summary
+from .announcements import resume_announcements, send_announcement
 from .maintenance import close_stuck_ai_jobs, purge_files, purge_idempotency_keys
 from .reminders.notify import (
     notify_account_security,
@@ -59,6 +60,9 @@ class WorkerSettingsARQ:
         doctor_summary,
         content_draft,
         parse_recipe_file,
+        # Hundreds of chats at 20 a second plus Telegram's pauses: longer than
+        # the default five minutes; a cut-off run is resumed by the cron.
+        func(send_announcement, timeout=1800),
     ]
     # Уборка файлов — ночью и раз в сутки: работа дисковая, торопиться некуда,
     # а днём том занят выдачей отчётов и вложений.
@@ -77,6 +81,8 @@ class WorkerSettingsARQ:
         cron(reminders_cron, minute={0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55}),
         # Every five minutes, offset from the reminders: a daily budget can go
         # from 80 % to empty within an hour of a large recipe file (ADR-0081).
+        # Picks up an announcement a lost job left half-sent (ADR-0097).
+        cron(resume_announcements, minute={4, 9, 14, 19, 24, 29, 34, 39, 44, 49, 54, 59}),
         cron(watch_ai_budgets, minute={2, 7, 12, 17, 22, 27, 32, 37, 42, 47, 52, 57}),
     ]
     redis_settings = RedisSettings.from_dsn(_settings.redis_url)
