@@ -14,11 +14,16 @@ from contextlib import asynccontextmanager
 from datetime import date
 from string import Formatter
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
 from worker.reminders import children, notify, texts
 from worker.reminders.task import TEXT_KEYS, visit_notice_text
+
+
+async def _env_token(settings: Any) -> str:
+    return str(settings.bot_token)
 
 
 def placeholders(template: str) -> set[str]:
@@ -117,6 +122,8 @@ class TestRecipientLanguage:
             sent.append(text)
 
         monkeypatch.setattr(notify, "get_sessionmaker", lambda: fake_session)
+        # The token is read from the cabinet through the database (ADR-0096).
+        monkeypatch.setattr(notify, "effective_bot_token", _env_token)
         monkeypatch.setattr(notify.telegram_repo, "list_links_for_patient", links)
         monkeypatch.setattr(notify.telegram_repo, "children_per_chat", one_child)
         monkeypatch.setattr(children.users_repo, "languages_by_ids", stored)

@@ -17,6 +17,10 @@ import pytest
 from worker.reminders import notify, texts
 
 
+async def _env_token(settings: Any) -> str:
+    return str(settings.bot_token)
+
+
 @pytest.fixture
 def delivery(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, str]]:
     monkeypatch.setenv("BOT_TOKEN", "000000:test")
@@ -26,6 +30,8 @@ def delivery(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, str]]:
         yield object()
 
     monkeypatch.setattr(notify, "get_sessionmaker", lambda: fake_session)
+    # The token is read from the cabinet through the database (ADR-0096).
+    monkeypatch.setattr(notify, "effective_bot_token", _env_token)
 
     async def links(session: Any, parent_id: uuid.UUID) -> list[SimpleNamespace]:
         # Чат 10 ведёт двоих детей — сообщение уходит в него один раз.

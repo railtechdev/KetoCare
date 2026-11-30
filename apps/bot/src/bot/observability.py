@@ -33,6 +33,9 @@ def init_sentry(settings: BotSettings) -> bool:
         # прямая связь с семьёй, и в чужой системе ему делать нечего.
         send_default_pii=False,
         max_request_body_size="never",
+        # Локальные переменные упавшего кадра не уходят: в кадрах aiogram лежит
+        # адрес запроса с токеном бота, а в настройках — сервисный токен.
+        include_local_variables=False,
         traces_sample_rate=0.0,
         before_send=_scrub_event,
     )

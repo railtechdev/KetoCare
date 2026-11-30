@@ -30,6 +30,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Request
 
+from core import telegram_bot as stored_bot
 from core.config import get_settings
 from core.names import first_name
 from core.repositories import audit as audit_repo
@@ -39,7 +40,7 @@ from core.repositories import users as users_repo
 
 from ..client_address import client_address
 from ..deps.auth import PatientAccessDep, SessionDep
-from ..deps.bot import verify_bot_service_token
+from ..deps.bot import require_direct_request, verify_bot_service_token
 from ..errors import ApiError, ErrorCode
 from ..ratelimit import (
     BOT_ACTIVATE_PER_USER_LIMIT,
@@ -56,6 +57,7 @@ from ..schemas_telegram import (
     LinkVerified,
     TelegramLinkRead,
 )
+from ..schemas_telegram_bot import BotCredentialsRead
 from ..services import access_codes as access_codes_service
 from ..services import languages as languages_service
 from ..services import telegram as telegram_service
@@ -253,3 +255,25 @@ async def create_bot_session(
         session, link_id=payload.link_id, secret=payload.secret
     )
     return token
+
+
+@bot_router.get(
+    "/bot/credentials",
+    response_model=BotCredentialsRead,
+    summary="Токен Telegram для процесса бота",
+    # Not for the cabinet or the Mini App: no client is generated for it.
+    include_in_schema=False,
+    dependencies=[Depends(require_direct_request), Depends(verify_bot_service_token)],
+)
+@limiter.limit(BOT_RATE_LIMIT)
+async def read_bot_credentials(request: Request, session: SessionDep) -> BotCredentialsRead:
+    """The token the bot polls with: the cabinet's, otherwise the server's
+    environment (ADR-0096). The bot asks at start and every half a minute, and
+    restarts its polling when the answer changes."""
+
+    effective = await stored_bot.credentials(session, get_settings())
+    return BotCredentialsRead(
+        token=effective.token or None,
+        username=effective.username or None,
+        source=effective.source,
+    )

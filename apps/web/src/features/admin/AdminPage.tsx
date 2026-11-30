@@ -8,6 +8,7 @@ import { AuditPanel } from "./AuditPanel";
 import { DictionariesPanel } from "./DictionariesPanel";
 import { LeadsPanel } from "./LeadsPanel";
 import { LetterheadPanel } from "./LetterheadPanel";
+import { TelegramBotPanel } from "./TelegramBotPanel";
 import { UsersPanel } from "./UsersPanel";
 import { isAdminSection, type AdminSection } from "./types";
 
@@ -64,6 +65,7 @@ export function AdminPage({ section }: { section?: string }) {
         {current === "dictionaries" && <DictionariesPanel chrome="screen" />}
         {current === "ai" && <AiSection />}
         {current === "letterhead" && <LetterheadPanel />}
+        {current === "integrations" && <TelegramBotPanel />}
         {current === "audit" && <AuditPanel chrome="screen" />}
       </div>
     </PageLayout>

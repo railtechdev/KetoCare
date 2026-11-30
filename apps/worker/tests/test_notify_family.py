@@ -9,8 +9,13 @@
 from __future__ import annotations
 
 import re
+from typing import Any
 
 from worker.reminders.notify import NOTICE
+
+
+async def _env_token(settings: Any) -> str:
+    return str(settings.bot_token)
 
 
 class TestNoticeText:
@@ -166,6 +171,8 @@ class TestFamilyNudge:
             yield object()
 
         monkeypatch.setattr(notify, "get_sessionmaker", lambda: fake_session)
+        # The token is read from the cabinet through the database (ADR-0096).
+        monkeypatch.setattr(notify, "effective_bot_token", _env_token)
 
         async def links(session, patient_id):
             return [
@@ -210,6 +217,8 @@ class TestFamilyNudge:
             yield object()
 
         monkeypatch.setattr(notify, "get_sessionmaker", lambda: fake_session)
+        # The token is read from the cabinet through the database (ADR-0096).
+        monkeypatch.setattr(notify, "effective_bot_token", _env_token)
 
         async def links(session, patient_id):
             return [

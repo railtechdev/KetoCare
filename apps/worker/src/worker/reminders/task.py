@@ -40,7 +40,7 @@ from core.repositories import reminders as reminders_repo
 
 from . import buttons, texts
 from .children import chat_languages, child_names, named
-from .telegram import TelegramSendError, send_message
+from .telegram import TelegramSendError, effective_bot_token, send_message
 
 logger = structlog.get_logger(__name__)
 
@@ -97,7 +97,8 @@ async def reminders_cron(ctx: dict[str, Any]) -> dict[str, int]:
     """
 
     settings = Settings()  # type: ignore[call-arg]
-    if not settings.bot_token:
+    bot_token = await effective_bot_token(settings)
+    if not bot_token:
         # Без токена отправлять нечем. Это не сбой: бот может быть не настроен
         # на этой установке, и падать каждые пять минут задача не должна.
         return {"sent": 0, "skipped": 0}
@@ -148,7 +149,7 @@ async def reminders_cron(ctx: dict[str, Any]) -> dict[str, int]:
                 try:
                     await send_message(
                         client,
-                        token=settings.bot_token,
+                        token=bot_token,
                         chat_id=link.chat_id,
                         text=named(texts.text(language, TEXT_KEYS[kind]), names.get(link.chat_id)),
                         # «Записать…» под напоминанием запускает сценарий бота
@@ -177,7 +178,7 @@ async def reminders_cron(ctx: dict[str, Any]) -> dict[str, int]:
 
         if _is_due(VISIT_NOTICE_AT, now_local):
             visit_sent, visit_skipped = await _control_visit_notices(
-                session, client, token=settings.bot_token, today=now_local.date()
+                session, client, token=bot_token, today=now_local.date()
             )
             sent += visit_sent
             skipped += visit_skipped

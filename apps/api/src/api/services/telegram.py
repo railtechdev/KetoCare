@@ -12,6 +12,7 @@ import uuid
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core import languages
+from core import telegram_bot as stored_bot
 from core.config import get_settings
 from core.models import TelegramAccount
 from core.models.enums import UserRole
@@ -28,14 +29,35 @@ from . import languages as languages_service
 from .telegram_initdata import InitDataError, parse_init_data
 
 
-def build_deep_link(code: str) -> str | None:
-    """`https://t.me/<бот>?start=<код>` — ссылка, которую родитель нажимает с телефона.
+async def bot_username(session: AsyncSession) -> str:
+    """Имя действующего бота: из кабинета, иначе из окружения (ADR-0096)."""
 
-    Без настроенного `BOT_USERNAME` возвращает None: показать ссылку на
-    несуществующего бота хуже, чем показать один только код.
+    return (await stored_bot.credentials(session, get_settings())).username
+
+
+def launch_signer(bot: stored_bot.BotCredentials) -> int | None:
+    """Чью подпись Telegram требовать у запуска Mini App (ADR-0096).
+
+    Ключ из кабинета знает администратор, и подпись HMAC по нему он посчитал
+    бы сам — за любого родителя. Поэтому для такого ключа запуск обязан нести
+    подпись Ed25519 самого Telegram, а при неизвестном номере бота вход закрыт
+    (номер `0` не совпадёт ни с одной подписью). Ключ из окружения знает только
+    тот, кто обслуживает сервер, — там остаётся HMAC.
     """
 
-    username = get_settings().bot_username.lstrip("@")
+    if bot.source != "admin":
+        return None
+    return bot.bot_id or 0
+
+
+def build_deep_link(code: str, username: str) -> str | None:
+    """`https://t.me/<бот>?start=<код>` — ссылка, которую родитель нажимает с телефона.
+
+    Без имени бота возвращает None: показать ссылку на несуществующего бота
+    хуже, чем показать один только код.
+    """
+
+    username = username.lstrip("@")
     if not username:
         return None
     return f"https://t.me/{username}?start={code}"
@@ -184,10 +206,10 @@ async def issue_miniapp_session(
     остальные дети приходят списком для переключателя.
     """
 
-    settings = get_settings()
+    bot = await stored_bot.credentials(session, get_settings())
 
     try:
-        parsed = parse_init_data(init_data, bot_token=settings.bot_token)
+        parsed = parse_init_data(init_data, bot_token=bot.token, telegram_bot_id=launch_signer(bot))
     except InitDataError as exc:
         raise ApiError(ErrorCode.UNAUTHORIZED, "Telegram не подтвердил запуск.") from exc
 

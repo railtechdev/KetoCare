@@ -24,7 +24,7 @@ from api.main import create_app
 from api.ratelimit import limiter
 from api.security import create_token, hash_password
 from api.services import queue as queue_service
-from core import app_settings
+from core import app_settings, telegram_bot
 from core.models.enums import Sex, UserRole
 from core.repositories import patients as patients_repo
 from core.repositories import users as users_repo
@@ -106,8 +106,10 @@ def clear_app_settings_cache():
     тестом в откатываемой транзакции, не должно дожить до следующего теста."""
 
     app_settings.clear_cache()
+    telegram_bot.clear_cache()
     yield
     app_settings.clear_cache()
+    telegram_bot.clear_cache()
 
 
 @pytest.fixture(autouse=True)

@@ -9,6 +9,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import signal
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from typing import Any
@@ -16,6 +18,7 @@ from typing import Any
 import httpx
 import structlog
 from aiogram import BaseMiddleware, Bot, Dispatcher
+from aiogram.exceptions import TelegramUnauthorizedError
 from aiogram.fsm.storage.redis import RedisStorage
 from aiogram.types import (
     MenuButtonDefault,
@@ -25,7 +28,7 @@ from aiogram.types import (
 )
 from redis.asyncio import Redis
 
-from . import i18n, texts
+from . import credentials, i18n, texts
 from .api import BotApi
 from .config import BotSettings, load_settings
 from .handlers import fallback, records, scenarios, start
@@ -170,6 +173,125 @@ def build_storage(redis: Redis) -> RedisStorage:
     return RedisStorage(redis, state_ttl=FSM_TTL, data_ttl=FSM_TTL)
 
 
+#: `poll_until_changed` ended because the process is asked to stop (SIGTERM).
+STOP = object()
+
+
+async def _mark_polling_started(polling_started: asyncio.Event | None = None, **_: Any) -> None:
+    """Startup hook: polling is running, `stop_polling` is safe from now on."""
+
+    if polling_started is not None:
+        polling_started.set()
+
+
+async def _stop_polling(
+    dp: Dispatcher, polling: asyncio.Task[None], started: asyncio.Event
+) -> None:
+    """Stop polling once it has begun; before that `stop_polling` is lost.
+
+    aiogram clears the stop signal at the start of polling, so a stop asked
+    too early would leave the old token polling with no one watching.
+    """
+
+    began = asyncio.create_task(started.wait())
+    await asyncio.wait({began, polling}, return_when=asyncio.FIRST_COMPLETED)
+    began.cancel()
+    if not polling.done():
+        await dp.stop_polling()
+    with contextlib.suppress(Exception):
+        await polling
+
+
+async def poll_until_changed(
+    dp: Dispatcher,
+    current: credentials.Credentials,
+    *,
+    http: httpx.AsyncClient,
+    settings: BotSettings,
+    stop: asyncio.Event,
+) -> credentials.Credentials | None | object:
+    """Poll with `current` until the token in effect changes or the process stops.
+
+    Returns the new credentials (`None` — no token any more), or `STOP`. The
+    dispatcher is reused: its routers can be attached only once, and aiogram
+    lets the same dispatcher start polling again after `stop_polling`. Signals
+    are ours (`stop`), not aiogram's: its handler ignores SIGTERM while nothing
+    polls, and the bot also waits without polling.
+    """
+
+    bot = Bot(token=current.token)
+    started = asyncio.Event()
+    watcher = asyncio.create_task(
+        credentials.wait_for_change(
+            http,
+            service_token=settings.bot_api_token,
+            env_token=settings.bot_token,
+            current=current,
+        )
+    )
+    stopping = asyncio.create_task(stop.wait())
+    polling: asyncio.Task[None] | None = None
+    try:
+        await setup_bot_profile(bot, settings)
+        polling = asyncio.create_task(
+            dp.start_polling(
+                bot, handle_signals=False, close_bot_session=False, polling_started=started
+            )
+        )
+        done, _ = await asyncio.wait(
+            {polling, watcher, stopping}, return_when=asyncio.FIRST_COMPLETED
+        )
+        if polling in done:
+            if isinstance(polling.exception(), TelegramUnauthorizedError):
+                # A revoked or mistyped token: wait for the administrator to
+                # replace it instead of restarting the container in a loop.
+                logger.error("bot_token_rejected", source=current.source)
+                done, _ = await asyncio.wait(
+                    {watcher, stopping}, return_when=asyncio.FIRST_COMPLETED
+                )
+                return watcher.result() if watcher in done else STOP
+            polling.result()
+            return STOP
+        await _stop_polling(dp, polling, started)
+        if stopping in done:
+            return STOP
+        fresh = watcher.result()
+        logger.info("bot_token_changed", source=(fresh or credentials.NONE).source)
+        return fresh
+    finally:
+        for task in (watcher, stopping, polling):
+            if task is not None and not task.done():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
+        await bot.session.close()
+
+
+async def wait_for_token(
+    http: httpx.AsyncClient, settings: BotSettings, stop: asyncio.Event
+) -> credentials.Credentials | None | object:
+    """No token anywhere: ask again every half a minute until one appears."""
+
+    logger.info("bot_waiting_for_token")
+    change = asyncio.create_task(
+        credentials.wait_for_change(
+            http,
+            service_token=settings.bot_api_token,
+            env_token=settings.bot_token,
+            current=None,
+            interval=credentials.IDLE_INTERVAL_S,
+        )
+    )
+    stopping = asyncio.create_task(stop.wait())
+    done, _ = await asyncio.wait({change, stopping}, return_when=asyncio.FIRST_COMPLETED)
+    for task in (change, stopping):
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+    return change.result() if change in done else STOP
+
+
 async def main() -> None:
     settings = load_settings()
 
@@ -179,7 +301,6 @@ async def main() -> None:
 
     redis = Redis.from_url(settings.redis_url, decode_responses=True)
     http = httpx.AsyncClient(base_url=settings.bot_api_base_url, timeout=10.0)
-    bot = Bot(token=settings.bot_token)
 
     dp = build_dispatcher(
         storage=build_storage(redis),
@@ -187,13 +308,33 @@ async def main() -> None:
         store=BindingStore(redis),
         settings=settings,
     )
+    dp.startup.register(_mark_polling_started)
+
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        with contextlib.suppress(NotImplementedError):
+            loop.add_signal_handler(signum, stop.set)
 
     try:
-        await setup_bot_profile(bot, settings)
-        await dp.start_polling(bot)
+        # Токен — из кабинета через API, окружение запасное (ADR-0096). Сменили
+        # бота в кабинете — опрос перезапускается с новым токеном сам.
+        current: credentials.Credentials | None | object = await credentials.resolve(
+            http, service_token=settings.bot_api_token, env_token=settings.bot_token
+        )
+        while current is not STOP:
+            if current is None:
+                current = await wait_for_token(http, settings, stop)
+            else:
+                current = await poll_until_changed(
+                    dp,
+                    current,  # type: ignore[arg-type]
+                    http=http,
+                    settings=settings,
+                    stop=stop,
+                )
     finally:
         await http.aclose()
-        await bot.session.close()
         await redis.aclose()
 
 

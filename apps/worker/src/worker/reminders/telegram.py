@@ -16,6 +16,10 @@ from typing import Any
 import httpx
 import structlog
 
+from core import telegram_bot
+from core.config import Settings
+from core.db import get_sessionmaker
+
 logger = structlog.get_logger(__name__)
 
 TELEGRAM_API = "https://api.telegram.org"
@@ -68,3 +72,14 @@ def _describe(response: httpx.Response) -> str:
     except ValueError:
         return f"HTTP {response.status_code}"
     return str(payload.get("description") or f"HTTP {response.status_code}")
+
+
+async def effective_bot_token(settings: Settings) -> str:
+    """The token to send with: the cabinet's, otherwise the environment's (ADR-0096).
+
+    Read per task, not once per process: a token replaced in the cabinet must
+    reach the next reminder, not the next deploy.
+    """
+
+    async with get_sessionmaker()() as session:
+        return (await telegram_bot.credentials(session, settings)).token

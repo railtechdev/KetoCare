@@ -21,7 +21,10 @@
 - **сертификаты** — каждый хост отдаёт цепочку, которой верит обычный клиент,
   и до её конца больше `--min-cert-days` дней. certbot продлевает за тридцать
   дней до конца, поэтому меньше четырнадцати значит, что продление не работает;
-- **бот** — только если задан `BOT_TOKEN`. `getMe` проверяет, что токен жив, а
+- **бот** — у стенда (`GET /api/v1/health/bot` по `MONITOR_TOKEN`, ADR-0096):
+  токен вводят в кабинете, и своя копия у монитора проверяла бы прежнего бота.
+  Без `MONITOR_TOKEN` или на стенде без ручки — по своему `BOT_TOKEN`. `getMe`
+  проверяет, что токен жив, а
   `getWebhookInfo` — что обновления кто-то забирает: бот работает long polling,
   и у живого очередь пуста. Если процесс бота лежит, сообщения семей копятся у
   Telegram (`pending_update_count`), и это единственный признак, видимый
@@ -368,6 +371,68 @@ def ai_is_healthy(
     return run
 
 
+def judge_bot_health(body: object) -> str:
+    """Вердикт по ответу `/health/bot` (ADR-0096): бот, который сейчас стоит на стенде."""
+
+    if not isinstance(body, dict):
+        raise CheckFailed("ответ /health/bot не JSON-объект")
+    if body.get("configured") is not True:
+        raise CheckFailed("на стенде нет бота: токен не задан ни в кабинете, ни на сервере")
+    if body.get("error"):
+        raise CheckFailed(f"сервер не дозвался до Telegram ({_safe_class(body['error'])})")
+    if body.get("token_valid") is not True:
+        raise CheckFailed("Telegram не принимает токен бота — его отозвали в BotFather?")
+    if body.get("webhook_set"):
+        raise CheckFailed("у бота задан webhook — long polling при нём не работает")
+    pending = body.get("pending_updates")
+    if isinstance(pending, int) and pending > PENDING_UPDATES_MAX:
+        raise CheckFailed(f"у Telegram ждут {pending} обновлений — процесс бота их не забирает")
+    username = re.sub(r"[^A-Za-z0-9_]", "", str(body.get("username") or "?")) or "?"
+    return f"бот @{username} забирает обновления (в очереди {pending})"
+
+
+def bot_is_healthy(
+    opener: urllib.request.OpenerDirector,
+    base: str,
+    token: str,
+    timeout: float,
+    fallback: Callable[[], str] | None,
+) -> Callable[[], str]:
+    """Бот глазами стенда: токен из кабинета у монитора не хранится.
+
+    Стенд без ручки (выпуск до ADR-0096) — проверка по своему `BOT_TOKEN`,
+    если он задан.
+    """
+
+    url = base.rstrip("/") + "/api/v1/health/bot"
+
+    def run() -> str:
+        try:
+            status, body = _request(
+                opener, url, timeout=timeout, headers={"Authorization": f"Bearer {token}"}
+            )
+        except CheckFailed as error:
+            raise CheckFailed(str(error).replace(token, "***")) from None
+        if status == 404 and fallback is not None:
+            return fallback()
+        if status == 404:
+            # Как и прежде без `BOT_TOKEN`: бот не проверяется, но об этом видно.
+            return Warned("не проверен: на стенде нет /health/bot, а BOT_TOKEN монитору не задан")
+        if status == 401:
+            raise CheckFailed(
+                "стенд не принял токен монитора: MONITOR_TOKEN в репозитории и на стенде разные"
+            )
+        if status != 200:
+            raise CheckFailed(f"/health/bot отвечает {status}")
+        try:
+            answer = json.loads(body)
+        except ValueError:
+            raise CheckFailed("/health/bot вернул не JSON") from None
+        return judge_bot_health(answer)
+
+    return run
+
+
 def run_with_retries(check: Check, attempts: int, backoff: float) -> Outcome:
     detail = ""
     for attempt in range(1, attempts + 1):
@@ -411,16 +476,21 @@ def build_checks(args: argparse.Namespace) -> list[Check]:
             )
         )
     token = os.environ.get("BOT_TOKEN", "")
-    if token:
-        checks.append(
-            Check(
-                "бот",
-                bot_is_polling(
-                    _opener(ssl.create_default_context()), args.telegram_api, token, args.timeout
-                ),
-            )
+    direct = (
+        bot_is_polling(
+            _opener(ssl.create_default_context()), args.telegram_api, token, args.timeout
         )
+        if token
+        else None
+    )
     monitor_token = os.environ.get("MONITOR_TOKEN", "")
+    if monitor_token and args.app:
+        # Бот, который стоит на стенде сейчас, — токен из кабинета (ADR-0096).
+        checks.append(
+            Check("бот", bot_is_healthy(opener, args.app, monitor_token, args.timeout, direct))
+        )
+    elif direct is not None:
+        checks.append(Check("бот", direct))
     if monitor_token and args.app:
         checks.append(Check("ИИ", ai_is_healthy(opener, args.app, monitor_token, args.timeout)))
     return checks

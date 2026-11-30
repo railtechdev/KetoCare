@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 from fastapi import APIRouter, Depends, Request, Response
 
 from core import languages
+from core import telegram_bot as stored_bot
 from core.config import get_settings
 from core.models import User
 from core.models.enums import UserRole
@@ -42,6 +43,7 @@ from ..schemas import (
 from ..schemas_access import AccessCodeClaim, AccessCodeClaimed
 from ..security import create_token, decode_token, hash_password_async, verify_password_async
 from ..services import access_codes as access_codes_service
+from ..services import telegram as telegram_service
 from ..services.telegram_initdata import InitDataError, parse_init_data
 
 router = APIRouter(prefix="/users", tags=["users"])
@@ -502,7 +504,10 @@ async def _require_fresh_launch(session: SessionDep, raw: str, *, parent_id: uui
         details={"reason": "stale_launch"},
     )
     try:
-        launch = parse_init_data(raw, bot_token=get_settings().bot_token or "")
+        bot = await stored_bot.credentials(session, get_settings())
+        launch = parse_init_data(
+            raw, bot_token=bot.token, telegram_bot_id=telegram_service.launch_signer(bot)
+        )
     except InitDataError as exc:
         raise stale from exc
     if datetime.now(UTC) - launch.auth_date > _FRESH_LAUNCH:

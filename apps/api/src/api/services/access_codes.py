@@ -126,7 +126,9 @@ async def issue(
         # код (`/auth/access-codes/activate-telegram`). До этапа Б поле стояло
         # пустым намеренно — бот понимал только коды привязки и ответил бы
         # «код недействителен» на главном экране новой функции.
-        deep_link=telegram_service.build_deep_link(code.code),
+        deep_link=telegram_service.build_deep_link(
+            code.code, await telegram_service.bot_username(session)
+        ),
         join_url=_join_url(code.code),
     )
 
@@ -163,6 +165,7 @@ async def journal(
                 if user is not None:
                     names[user_id] = user.full_name
 
+    username = await telegram_service.bot_username(session)
     rows: list[AccessCodeRead] = []
     for code in codes:
         visible = _visible_code(code, viewer_id=viewer_id)
@@ -181,7 +184,7 @@ async def journal(
                 purpose=code.purpose,
                 issued_by_name=names.get(code.issued_by),
                 used_by_name=names.get(code.used_by) if code.used_by is not None else None,
-                deep_link=telegram_service.build_deep_link(live) if live else None,
+                deep_link=telegram_service.build_deep_link(live, username) if live else None,
                 join_url=_join_url(live) if live else None,
             )
         )

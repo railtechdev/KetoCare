@@ -16,7 +16,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class BotSettings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    bot_token: str
+    # Запасной токен: основной вводит администратор в кабинете, и бот берёт его
+    # у API (ADR-0096). Пусто и там и там — бот ждёт, а не падает.
+    bot_token: str = ""
     bot_api_token: str
 
     # Адрес API. Отдельная переменная, а не сборка из WEB_ORIGIN: бот ходит в API

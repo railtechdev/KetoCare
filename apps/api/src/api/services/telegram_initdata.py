@@ -14,12 +14,16 @@ Telegram отдаёт приложению строку запроса с дан
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qsl
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 #: Срок годности подписи (раздел 13 ТЗ).
 #:
@@ -31,6 +35,12 @@ MAX_AGE = timedelta(hours=1)
 #: Постоянная соль из документации Telegram. Не настройка: другое значение
 #: означает другую схему подписи, а не другую конфигурацию.
 _SALT = b"WebAppData"
+
+
+#: Открытый ключ Ed25519, которым Telegram подписывает `initData` для третьих
+#: сторон (поле `signature`, «Validating data for Third-Party Use» на той же
+#: странице документации; production). Проверка по нему не требует токена бота.
+TELEGRAM_PUBLIC_KEY = "e7bf03a2fa4602af4580703d88dda5bb59f32ed8b02a56c187fe7d34caed242d"
 
 
 class InitDataError(ValueError):
@@ -53,11 +63,23 @@ class InitData:
     language_code: str | None = None
 
 
-def parse_init_data(raw: str, *, bot_token: str, now: datetime | None = None) -> InitData:
+def parse_init_data(
+    raw: str,
+    *,
+    bot_token: str,
+    telegram_bot_id: int | None = None,
+    now: datetime | None = None,
+) -> InitData:
     """Проверяет подпись и возвращает содержимое. Иначе — `InitDataError`.
 
     Отказы не различаются по тексту: по разнице «неверная подпись» и «истёк
     срок» подбирающий узнавал бы, что именно у него не так.
+
+    `telegram_bot_id` — бот, ключ которого ввёл администратор в кабинете
+    (ADR-0096). Тогда одной подписи HMAC мало: её посчитает любой, кто знает
+    токен, а знает его и администратор, у которого доступа к детям нет. Строка
+    обязана нести ещё подпись Ed25519 самого Telegram (`signature`) — её не
+    подделать, зная токен.
     """
 
     if not bot_token:
@@ -87,6 +109,9 @@ def parse_init_data(raw: str, *, bot_token: str, now: datetime | None = None) ->
     if not hmac.compare_digest(expected, signature):
         raise InitDataError("Подпись initData не сходится")
 
+    if telegram_bot_id is not None:
+        _verify_telegram_signature(fields, telegram_bot_id)
+
     auth_date = _auth_date(fields.get("auth_date", ""))
     moment = now or datetime.now(UTC)
     if not -MAX_AGE <= moment - auth_date <= MAX_AGE:
@@ -98,6 +123,28 @@ def parse_init_data(raw: str, *, bot_token: str, now: datetime | None = None) ->
     return InitData(
         user_id=_user_id(raw_user), auth_date=auth_date, language_code=_language_code(raw_user)
     )
+
+
+def _verify_telegram_signature(fields: dict[str, str], bot_id: int) -> None:
+    """Подпись Telegram: `<bot_id>:WebAppData`, перевод строки, все поля кроме
+    `hash` и `signature` по алфавиту — `ключ=значение` через перевод строки."""
+
+    encoded = fields.get("signature", "")
+    if not encoded:
+        raise InitDataError("В initData нет подписи Telegram")
+    try:
+        signature = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
+    except ValueError as exc:
+        raise InitDataError("Подпись Telegram не читается") from exc
+    pairs = "\n".join(
+        f"{key}={fields[key]}" for key in sorted(fields) if key not in ("hash", "signature")
+    )
+    message = f"{bot_id}:WebAppData\n{pairs}".encode()
+    key = Ed25519PublicKey.from_public_bytes(bytes.fromhex(TELEGRAM_PUBLIC_KEY))
+    try:
+        key.verify(signature, message)
+    except InvalidSignature as exc:
+        raise InitDataError("Подпись Telegram не сходится") from exc
 
 
 def _auth_date(raw: str) -> datetime:

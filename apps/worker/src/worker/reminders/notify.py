@@ -28,7 +28,7 @@ from core.repositories import telegram as telegram_repo
 
 from . import buttons, texts
 from .children import chat_languages, child_names, named, parent_language
-from .telegram import TelegramSendError, send_message
+from .telegram import TelegramSendError, effective_bot_token, send_message
 
 logger = structlog.get_logger(__name__)
 
@@ -65,7 +65,8 @@ async def notify_family(ctx: dict[str, Any], patient_id: str, starts_on: str | N
     """
 
     settings = Settings()  # type: ignore[call-arg]
-    if not settings.bot_token:
+    bot_token = await effective_bot_token(settings)
+    if not bot_token:
         # Установка без бота. Не сбой: назначение уже сохранено, а канала
         # доставки просто нет.
         return 0
@@ -87,7 +88,7 @@ async def notify_family(ctx: dict[str, Any], patient_id: str, starts_on: str | N
                 language = languages.get(link.chat_id)
                 await send_message(
                     client,
-                    token=settings.bot_token,
+                    token=bot_token,
                     chat_id=link.chat_id,
                     text=named(
                         prescription_notice(
@@ -148,7 +149,8 @@ async def notify_family_joined(
     """
 
     settings = Settings()  # type: ignore[call-arg]
-    if not settings.bot_token:
+    bot_token = await effective_bot_token(settings)
+    if not bot_token:
         return 0
 
     sessionmaker = get_sessionmaker()
@@ -169,7 +171,7 @@ async def notify_family_joined(
             try:
                 await send_message(
                     client,
-                    token=settings.bot_token,
+                    token=bot_token,
                     chat_id=chat_id,
                     text=named(text, names.get(chat_id)),
                     # Закрыть доступ незнакомцу — в разделе «Близкие».
@@ -233,7 +235,8 @@ async def notify_family_nudge(
     """
 
     settings = Settings()  # type: ignore[call-arg]
-    if not settings.bot_token:
+    bot_token = await effective_bot_token(settings)
+    if not bot_token:
         return 0
 
     sessionmaker = get_sessionmaker()
@@ -254,7 +257,7 @@ async def notify_family_nudge(
             try:
                 await send_message(
                     client,
-                    token=settings.bot_token,
+                    token=bot_token,
                     chat_id=chat_id,
                     text=named(text, names.get(chat_id)),
                     reply_markup=buttons.open_app(
@@ -318,7 +321,8 @@ async def notify_family_menu_composed(
     """
 
     settings = Settings()  # type: ignore[call-arg]
-    if not settings.bot_token:
+    bot_token = await effective_bot_token(settings)
+    if not bot_token:
         return 0
 
     sessionmaker = get_sessionmaker()
@@ -340,7 +344,7 @@ async def notify_family_menu_composed(
             try:
                 await send_message(
                     client,
-                    token=settings.bot_token,
+                    token=bot_token,
                     chat_id=chat_id,
                     text=named(text, names.get(chat_id)),
                     reply_markup=buttons.open_app(
@@ -406,7 +410,8 @@ async def notify_password_changed(ctx: dict[str, Any], parent_id: str) -> int:
     """Сообщить во все чаты взрослого, что пароль кабинета изменён."""
 
     settings = Settings()  # type: ignore[call-arg]
-    if not settings.bot_token:
+    bot_token = await effective_bot_token(settings)
+    if not bot_token:
         return 0
 
     sessionmaker = get_sessionmaker()
@@ -420,7 +425,7 @@ async def notify_password_changed(ctx: dict[str, Any], parent_id: str) -> int:
             try:
                 await send_message(
                     client,
-                    token=settings.bot_token,
+                    token=bot_token,
                     chat_id=chat_id,
                     text=text,
                     disable_notification=quiet,
@@ -453,7 +458,8 @@ async def notify_account_security(
         logger.warning("account_security_event_unknown", kind=event)
         return 0
     settings = Settings()  # type: ignore[call-arg]
-    if not settings.bot_token:
+    bot_token = await effective_bot_token(settings)
+    if not bot_token:
         return 0
 
     sessionmaker = get_sessionmaker()
@@ -466,7 +472,7 @@ async def notify_account_security(
             try:
                 await send_message(
                     client,
-                    token=settings.bot_token,
+                    token=bot_token,
                     chat_id=chat_id,
                     text=text,
                     disable_notification=quiet,
