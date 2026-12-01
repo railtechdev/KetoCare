@@ -3,7 +3,7 @@
 # infra/docker-compose.prod.yml. Один общий слой зависимостей вместо трёх
 # существенен для VPS: 2 ГБ RAM и 40 ГБ диска (docs/DEPLOY.md).
 
-FROM python:3.12-slim-bookworm AS base
+FROM python:3.15-slim-bookworm AS base
 
 COPY --from=ghcr.io/astral-sh/uv:0.11.28 /uv /usr/local/bin/uv
 
