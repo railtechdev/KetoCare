@@ -25,6 +25,7 @@ from .routers import (
     custom_dishes,
     dictionaries,
     dish_fit,
+    family_announcements,
     food_standards,
     intake,
     kb_articles,
@@ -118,6 +119,7 @@ def create_app() -> FastAPI:
     v1.include_router(therapy_course.router)
     v1.include_router(intake.router)
     v1.include_router(dictionaries.router)
+    v1.include_router(family_announcements.router)
     v1.include_router(staff.router)
     v1.include_router(admin.router)
     v1.include_router(admin_ai.router)

@@ -9,8 +9,8 @@ the cabinet is what the family receives.
 from __future__ import annotations
 
 import re
-from datetime import timedelta
-from typing import Final
+from datetime import datetime, time, timedelta
+from typing import Final, Literal
 from urllib.parse import urlsplit
 
 from .config import Settings
@@ -21,12 +21,40 @@ TEXT_MAX: Final = 3500
 #: An inline button longer than this wraps or is cut on a phone.
 LABEL_MAX: Final = 40
 
+Kind = Literal["important", "news"]
+KINDS: Final[tuple[Kind, ...]] = ("important", "news")
+
 #: Above every announcement: the family must tell the clinic's word from the
-#: bot's own messages (reminders, receipts) at a glance.
-HEADER: Final[dict[Language, str]] = {
-    "ru": "📢 Сообщение от клиники",
-    "uz": "📢 Klinikadan xabar",
+#: bot's own messages (reminders, receipts) at a glance — and news from what
+#: must not be missed.
+HEADER: Final[dict[Kind, dict[Language, str]]] = {
+    "important": {"ru": "📢 Сообщение от клиники", "uz": "📢 Klinikadan xabar"},
+    "news": {"ru": "📰 Новости клиники", "uz": "📰 Klinika yangiliklari"},
 }
+
+#: Under news: where to turn them off. A family that cannot stop the news
+#: blocks the bot — and loses the reminders with it.
+NEWS_FOOTER: Final[dict[Language, str]] = {
+    "ru": "Новости можно отключить в приложении: ⚙️ Настройки.",
+    "uz": "Yangiliklarni ilovada o‘chirish mumkin: ⚙️ Sozlamalar.",
+}
+
+#: A scheduled announcement goes out within these local hours: a message at
+#: night is a mistake far more often than an intention, and at night it would
+#: arrive silent anyway.
+SCHEDULE_FROM: Final = time(8, 0)
+SCHEDULE_TO: Final = time(21, 0)
+#: How far ahead an announcement may be scheduled.
+SCHEDULE_AHEAD_MAX: Final = timedelta(days=30)
+#: Sooner than this is "now": the scheduler checks once a minute.
+SCHEDULE_AHEAD_MIN: Final = timedelta(minutes=2)
+#: A scheduled announcement this late (no bot, the worker down, a long queue)
+#: is called off rather than sent: "closed on 1 January" a week late misleads.
+SCHEDULE_LATE_MAX: Final = timedelta(hours=3)
+
+#: Advisory lock under which the API and the worker decide what may start:
+#: one announcement at a time, `INTERVAL` apart.
+LOCK_KEY: Final = 970_097
 
 #: One announcement at a time and not more often than this: a family that
 #: gets news every hour mutes the bot, and with it the reminders.
@@ -79,10 +107,23 @@ _TEXT_DOMAIN = re.compile(r"(?i)(?<![@\w.-])(?:[a-z0-9-]+\.)+[a-z]{2,24}\b(?:/\S
 _TEXT_MENTION = re.compile(r"(?<![\w@])@([A-Za-z0-9_]+)")
 
 
-def render(text: str, language: Language) -> str:
+def render(text: str, language: Language, kind: Kind = "important") -> str:
     """The message exactly as the chat shows it."""
 
-    return f"{HEADER[language]}\n\n{text.strip()}"
+    body = f"{HEADER[kind][language]}\n\n{text.strip()}"
+    if kind == "news":
+        body += f"\n\n{NEWS_FOOTER[language]}"
+    return body
+
+
+def kind_of(value: str) -> Kind:
+    return "news" if value == "news" else "important"
+
+
+def schedule_hours_allow(moment_local: datetime) -> bool:
+    """The local time of a scheduled announcement is within the day."""
+
+    return SCHEDULE_FROM <= moment_local.time() <= SCHEDULE_TO
 
 
 def our_hosts(settings: Settings) -> frozenset[str]:

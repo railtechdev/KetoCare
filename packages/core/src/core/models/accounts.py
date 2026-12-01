@@ -77,6 +77,14 @@ class User(Base, UUIDPkMixin, CreatedAtMixin, UpdatedAtMixin):
     # сообщения идут по-русски (`core.languages.effective`). Кабинет в
     # браузере язык не читает.
     language: Mapped[str | None] = mapped_column(String(8))
+    # Объявления клиники вида «Новости» в Telegram не нужны (ADR-0097, этап 2).
+    # «Важное» уходит всем: смену бота или закрытие клиники пропустить нельзя.
+    news_opt_out: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    # До этого момента человек видел список сообщений клиники в Mini App:
+    # всё, что разослано позже, — непрочитанное. Пусто — не открывал ни разу.
+    announcements_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     @property
     def has_web_credentials(self) -> bool:

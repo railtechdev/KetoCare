@@ -387,6 +387,35 @@ export function openExternalLink(url: string): void {
 }
 
 /**
+ * Ссылка из сообщения клиники: `t.me/…` — внутри Telegram (бот или канал
+ * открывается тут же, без браузера), остальное — как внешняя ссылка.
+ *
+ * `openTelegramLink` принимает только хост `t.me`: `telegram.me` (сервер его
+ * пропускает — это тот же Telegram) переписывается, а отказ клиента не
+ * оставляет кнопку мёртвой — ссылка уходит во внешний браузер.
+ */
+export function openMessageLink(url: string): void {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return;
+  }
+  const host = parsed.hostname.toLowerCase();
+  const inTelegram = webApp()?.openTelegramLink;
+  if ((host === "t.me" || host === "telegram.me") && inTelegram !== undefined) {
+    parsed.hostname = "t.me";
+    try {
+      inTelegram(parsed.toString());
+      return;
+    } catch {
+      // Старый клиент или иной отказ — внешней ссылкой ниже.
+    }
+  }
+  openExternalLink(url);
+}
+
+/**
  * Окно Telegram «Переслать»: человек выбирает чат из своего списка, и туда
  * уходит готовое сообщение со ссылкой (ADR-0043).
  *

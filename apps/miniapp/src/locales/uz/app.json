@@ -889,5 +889,21 @@
       "action": "Bosh ekranga qo‘shish"
     }
   },
-  "openingSlow": "Aloqa sekin — odatdagidan uzoqroq ochilmoqda. Kutishingiz yoki ilovani yopib, chatdan qayta ochishingiz mumkin."
+  "openingSlow": "Aloqa sekin — odatdagidan uzoqroq ochilmoqda. Kutishingiz yoki ilovani yopib, chatdan qayta ochishingiz mumkin.",
+  "clinicMessages": {
+    "title": "Klinika xabarlari",
+    "openUnread": "Klinika xabarlari, yangilari: {{count}}",
+    "loadError": "Xabarlarni yuklab bo‘lmadi",
+    "empty": "Klinika hali hech narsa yozmagan",
+    "emptyHint": "Bu yerda klinika xabarlari paydo bo‘ladi — chatga keladiganlarning o‘zi.",
+    "new": "Yangi",
+    "kind": {
+      "important": "Muhim",
+      "news": "Yangiliklar"
+    },
+    "settingsTitle": "Klinika xabarlari",
+    "newsSwitch": "Klinika yangiliklari Telegramda",
+    "newsHint": "Muhim xabarlar — masalan, bot almashgani yoki klinika ish tartibi o‘zgargani haqida — har doim keladi.",
+    "saveError": "Saqlab bo‘lmadi. Qayta urinib ko‘ring."
+  }
 }

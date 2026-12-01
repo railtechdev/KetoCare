@@ -289,7 +289,10 @@ App не доходил до `index.html` из-за правила наслед�
 **Объявления семьям** ([ADR-0097](docs/adr/0097-announcements-to-families.md), 30.11.2026, этап 1 из 3):
 раздел «Объявления» — текст на русском и узбекском, кнопка только на адреса стенда или `t.me`;
 строки `announcement_deliveries` — очередь воркера (`send_announcement`, `resume_announcements`),
-администратор видит только числа. Правила — `core.announcements`.
+администратор видит только числа. Правила — `core.announcements`. Этап 2 (01.12.2026): вид
+`important`/`news` (новости семья отключает в Mini App, `users.news_opt_out`), отложенная отправка
+(`scheduled` → `repo.start_due` раз в минуту, получатели — в момент старта, интервал — от
+`started_at`), «Сообщения клиники» в Mini App (`/users/me/announcements`, колокольчик в шапке).
 
 **Ключ, модели, бюджеты и пределы ИИ задаёт администратор** ([ADR-0080](docs/adr/0080-ai-settings-in-the-admin-area.md),
 14.11.2026): раздел «Модели и расход», таблица `app_settings` с реестром в

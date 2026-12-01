@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Final
 from zoneinfo import ZoneInfo
 
@@ -59,7 +59,7 @@ def message(announcement: Announcement, language: str) -> tuple[str, dict[str, A
     use_uz = language == "uz" and bool(announcement.text_uz)
     written: Language = "uz" if use_uz else "ru"
     body = announcement.text_uz if use_uz and announcement.text_uz else announcement.text_ru
-    text = rules.render(body, written)
+    text = rules.render(body, written, rules.kind_of(announcement.kind))
     if not announcement.button_url:
         return text, None
     label = (
@@ -78,14 +78,33 @@ async def send_announcement(ctx: dict[str, Any], announcement_id: str) -> int:
 
 
 async def resume_announcements(ctx: dict[str, Any]) -> int:
-    """Finish what a lost job left: every announcement still `sending`."""
+    """Start a scheduled announcement whose time has come, and finish what a
+    lost job left: every announcement still `sending`. Runs every minute."""
 
+    await _start_due()
     async with get_sessionmaker()() as session:
         ids = [item.id for item in await repo.sending(session)]
     delivered = 0
     for announcement_id in ids:
         delivered += await _run(ctx, announcement_id)
     return delivered
+
+
+async def _start_due() -> None:
+    """A scheduled announcement whose time came takes its recipients now.
+
+    Without a bot it waits: started, it would only wait the same way while its
+    recipient list grew stale.
+    """
+
+    settings = Settings()  # type: ignore[call-arg]
+    if not await effective_bot_token(settings):
+        return
+    async with get_sessionmaker()() as session:
+        started = await repo.start_due(session, datetime.now(UTC), settings.tz)
+        await session.commit()
+    if started is not None:
+        logger.info("announcement_started", announcement=str(started.id))
 
 
 #: Release the lock only if it is still ours: a run that outlived its lock
@@ -142,7 +161,7 @@ async def _send_pending(announcement_id: uuid.UUID, *, redis: Any, key: str) -> 
                 if announcement is None or announcement.status != "sending":
                     return delivered
                 if sent % RECHECK_EVERY == 0:
-                    await repo.skip_gone(session, announcement_id)
+                    await repo.skip_gone(session, announcement_id, rules.kind_of(announcement.kind))
                 delivery = await repo.claim_next(session, announcement_id)
                 if delivery is None:
                     if not await repo.has_pending(session, announcement_id):

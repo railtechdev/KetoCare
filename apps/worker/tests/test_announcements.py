@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import httpx
 import pytest
 import pytest_asyncio
 from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
 
 from core.models import Announcement, AnnouncementDelivery, TelegramAccount
 from core.models.enums import Sex, UserRole
@@ -20,6 +23,8 @@ from core.repositories import users as users_repo
 from worker import announcements
 from worker.reminders import telegram
 from worker.reminders.telegram import TelegramSendError
+
+from .conftest import DATABASE_URL
 
 CHATS = {7_100_000_001: "ru", 7_100_000_002: "uz", 7_100_000_003: "ru"}
 
@@ -243,6 +248,80 @@ class TestSend:
         monkeypatch.setattr(announcements, "effective_bot_token", no_token)
         await announcements.send_announcement({}, str(announcement_id))
         assert set((await _statuses(sessionmaker, announcement_id)).values()) == {"pending"}
+
+
+class TestScheduled:
+    @pytest.fixture(autouse=True)
+    def daytime(self, monkeypatch) -> None:
+        monkeypatch.setattr(repo, "schedule_hours_allow", lambda moment: True)
+
+    async def test_cancel_waits_for_a_start_in_progress(self) -> None:
+        """A cancel racing the start waits for it, then finds it sending.
+
+        Two real connections (the test sessions share one, where the lock is
+        re-entrant); nothing is written — the cancel targets no row.
+        """
+
+        engine = create_async_engine(DATABASE_URL, poolclass=NullPool)
+        try:
+            maker = async_sessionmaker(engine, expire_on_commit=False)
+            async with maker() as starting, maker() as cancelling:
+                await repo.lock(starting)  # what `start_due` holds while starting
+                cancel = asyncio.create_task(repo.cancel(cancelling, uuid.uuid4()))
+                # `asyncio.sleep` is faked elsewhere; `wait` runs on the loop's clock.
+                await asyncio.wait({cancel}, timeout=0.5)
+                assert not cancel.done()
+                await starting.rollback()
+                assert await cancel is False
+                await cancelling.rollback()
+        finally:
+            await engine.dispose()
+
+    async def test_starts_when_due_and_sends_news_as_news(
+        self, sessionmaker, sent, announcement_id
+    ) -> None:
+        hour_ago = datetime.now(UTC) - timedelta(hours=1)
+        async with sessionmaker() as session:
+            # Nothing else going out, the interval long passed.
+            await session.execute(
+                update(Announcement)
+                .where(Announcement.status == "sending")
+                .values(status="done", started_at=hour_ago)
+            )
+            first = await session.get(Announcement, announcement_id)
+            assert first is not None
+            item = await repo.create(
+                session,
+                created_by=first.created_by,
+                text_ru="Новый раздел рецептов.",
+                text_uz="Retseptlar bo‘limi yangilandi.",
+                button_url=None,
+                button_label_ru=None,
+                button_label_uz=None,
+                kind="news",
+                scheduled_for=datetime.now(UTC) + timedelta(hours=1),
+            )
+            await session.commit()
+            scheduled_id = item.id
+
+        await announcements.resume_announcements({})
+        assert await _status(sessionmaker, scheduled_id) == "scheduled"
+        assert not sent["calls"]
+
+        async with sessionmaker() as session:
+            await session.execute(
+                update(Announcement)
+                .where(Announcement.id == scheduled_id)
+                .values(scheduled_for=datetime.now(UTC) - timedelta(minutes=1))
+            )
+            await session.commit()
+        await announcements.resume_announcements({})
+
+        assert await _status(sessionmaker, scheduled_id) == "done"
+        texts = {chat: text for chat, text, _, _ in sent["calls"]}
+        assert texts[7_100_000_001].startswith("📰 Новости клиники\n\nНовый раздел рецептов.")
+        assert texts[7_100_000_001].endswith("⚙️ Настройки.")
+        assert texts[7_100_000_002].startswith("📰 Klinika yangiliklari")
 
 
 class TestTelegramRefusal:

@@ -11,7 +11,8 @@ count before the test, not with zero.
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 import pytest_asyncio
@@ -21,6 +22,7 @@ from api.services import announcements as service
 from core import telegram_bot
 from core.models import Announcement, AnnouncementDelivery, AuditLog, TelegramAccount
 from core.models.enums import UserRole
+from core.repositories import announcements as repo
 from core.repositories import telegram as telegram_repo
 
 URL = "/api/v1/admin/announcements"
@@ -33,18 +35,21 @@ async def admin(make_user):
     return await make_user(UserRole.ADMIN)
 
 
-@pytest.fixture
-def bot(monkeypatch):
-    """A bot is connected unless the test says otherwise."""
-
-    state = {"token": "123456789:" + "A" * 35}
-
+def bot_credentials(state):
     async def credentials(session, settings):
         return telegram_bot.BotCredentials(
             token=state["token"], username="ketocare_bot", source="admin", bot_id=123456789
         )
 
-    monkeypatch.setattr(service.telegram_bot, "credentials", credentials)
+    return credentials
+
+
+@pytest.fixture
+def bot(monkeypatch):
+    """A bot is connected unless the test says otherwise."""
+
+    state = {"token": "123456789:" + "A" * 35}
+    monkeypatch.setattr(service.telegram_bot, "credentials", bot_credentials(state))
     return state
 
 
@@ -52,9 +57,16 @@ def bot(monkeypatch):
 def family(session, make_user, make_patient):
     """A parent with a Telegram chat; returns the chat id."""
 
-    async def _make(*, language: str | None = None, children: int = 1, active: bool = True):
+    async def _make(
+        *,
+        language: str | None = None,
+        children: int = 1,
+        active: bool = True,
+        news_opt_out: bool = False,
+    ):
         parent = await make_user(UserRole.PARENT, is_active=active)
         parent.language = language
+        parent.news_opt_out = news_opt_out
         chat_id = next(_chat_seq)
         for _ in range(children):
             patient = await make_patient()
@@ -89,10 +101,11 @@ def _draft(**overrides) -> dict:
 async def _make_old(session) -> None:
     """Move every announcement out of the five-minute window and finish it."""
 
+    hour_ago = datetime.now(UTC) - timedelta(hours=1)
     await session.execute(
-        update(Announcement).values(
-            created_at=datetime.now(UTC) - timedelta(hours=1), status="done"
-        )
+        update(Announcement)
+        .where(Announcement.status.in_(("sending", "done")))
+        .values(created_at=hour_ago, started_at=hour_ago, status="done")
     )
     await session.flush()
 
@@ -469,3 +482,486 @@ class TestList:
         assert ids.index(second["id"]) < ids.index(first["id"])
         old = next(item for item in listed["items"] if item["id"] == first["id"])
         assert old["counts"]["delivered"] == old["counts"]["total"] >= 1
+
+
+# --- Stage 2: news, scheduled sending, the list in the Mini App ---------------
+
+TZ_NAME = "Asia/Tashkent"
+TZ = ZoneInfo(TZ_NAME)
+
+
+@pytest.fixture(autouse=True)
+def daytime(monkeypatch):
+    """Starting is allowed whatever the clock of the run; the hours have their own test."""
+
+    monkeypatch.setattr(repo, "schedule_hours_allow", lambda moment: True)
+
+
+def _tomorrow_at(hour: int, minute: int = 0) -> str:
+    day = datetime.now(TZ).date() + timedelta(days=1)
+    return datetime.combine(day, time(hour, minute), tzinfo=TZ).isoformat()
+
+
+async def _make_due(session, announcement_id: str) -> None:
+    await session.execute(
+        update(Announcement)
+        .where(Announcement.id == uuid.UUID(announcement_id))
+        .values(scheduled_for=datetime.now(UTC) - timedelta(minutes=1))
+    )
+    await session.flush()
+
+
+class TestNews:
+    async def test_news_skips_who_turned_it_off(
+        self, client, admin, auth_headers, family, bot
+    ) -> None:
+        headers = auth_headers(admin)
+        important_before = await _audience(client, headers)
+        news_before = (
+            await client.get(f"{URL}/audience", params={"kind": "news"}, headers=headers)
+        ).json()
+
+        await family()
+        await family(news_opt_out=True)
+
+        important = await _audience(client, headers)
+        news = (
+            await client.get(f"{URL}/audience", params={"kind": "news"}, headers=headers)
+        ).json()
+        assert important["total"] - important_before["total"] == 2
+        assert important["opted_out"] == 0
+        assert news["kind"] == "news"
+        assert news["total"] - news_before["total"] == 1
+        assert news["opted_out"] - news_before["opted_out"] == 1
+
+    async def test_news_say_so_and_how_to_turn_them_off(
+        self, client, admin, auth_headers, family, bot
+    ) -> None:
+        await family()
+        response = await client.post(
+            f"{URL}/check", json=_draft(kind="news"), headers=auth_headers(admin)
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["preview_ru"].startswith("📰 Новости клиники")
+        assert body["preview_ru"].endswith("Новости можно отключить в приложении: ⚙️ Настройки.")
+        assert body["preview_uz"].startswith("📰 Klinika yangiliklari")
+
+    async def test_sent_news_does_not_reach_who_turned_it_off(
+        self, client, session, admin, auth_headers, family, bot
+    ) -> None:
+        reader = await family()
+        silent = await family(news_opt_out=True)
+        response = await client.post(URL, json=_draft(kind="news"), headers=auth_headers(admin))
+        assert response.status_code == 201, response.text
+        assert response.json()["kind"] == "news"
+        chats = set(
+            await session.scalars(
+                select(AnnouncementDelivery.chat_id).where(
+                    AnnouncementDelivery.announcement_id == uuid.UUID(response.json()["id"])
+                )
+            )
+        )
+        assert reader in chats
+        assert silent not in chats
+
+
+class TestSchedule:
+    async def test_scheduled_waits_without_recipients(
+        self, client, session, admin, auth_headers, family, bot, enqueued
+    ) -> None:
+        await family()
+        response = await client.post(
+            URL, json=_draft(scheduled_for=_tomorrow_at(10)), headers=auth_headers(admin)
+        )
+        assert response.status_code == 201, response.text
+        body = response.json()
+        assert body["status"] == "scheduled"
+        assert body["started_at"] is None
+        assert body["counts"]["total"] == 0
+        assert not [task for task, _ in enqueued if task == "send_announcement"]
+        logged = (
+            await session.scalars(
+                select(AuditLog).where(AuditLog.entity_id == uuid.UUID(body["id"]))
+            )
+        ).one()
+        assert logged.action == "announcement_scheduled"
+        assert logged.after["scheduled_for"] is not None
+
+    @pytest.mark.parametrize(
+        ("when", "why"),
+        [
+            (lambda: (datetime.now(UTC) - timedelta(hours=1)).isoformat(), "прошло"),
+            (lambda: _tomorrow_at(23, 30), "ночью"),
+            (lambda: _tomorrow_at(6, 0), "ночью"),
+            (lambda: (datetime.now(UTC) + timedelta(days=40)).isoformat(), "30 дней"),
+        ],
+    )
+    async def test_refuses_a_bad_time(
+        self, client, admin, auth_headers, family, bot, when, why
+    ) -> None:
+        await family()
+        response = await client.post(
+            f"{URL}/check", json=_draft(scheduled_for=when()), headers=auth_headers(admin)
+        )
+        assert response.status_code == 422, response.text
+        error = response.json()["error"]
+        assert error["details"]["field"] == "scheduled_for"
+        assert why in error["message"]
+
+    async def test_time_without_zone_is_refused(
+        self, client, admin, auth_headers, family, bot
+    ) -> None:
+        await family()
+        response = await client.post(
+            f"{URL}/check",
+            json=_draft(scheduled_for="2030-01-01T10:00:00"),
+            headers=auth_headers(admin),
+        )
+        assert response.status_code == 422
+
+    async def test_scheduling_does_not_wait_for_the_one_going_out(
+        self, client, admin, auth_headers, family, bot
+    ) -> None:
+        await family()
+        headers = auth_headers(admin)
+        assert (await client.post(URL, json=_draft(), headers=headers)).status_code == 201
+        later = await client.post(URL, json=_draft(scheduled_for=_tomorrow_at(10)), headers=headers)
+        assert later.status_code == 201, later.text
+
+    async def test_cancel_before_its_time(
+        self, client, session, admin, auth_headers, family, bot
+    ) -> None:
+        await family()
+        headers = auth_headers(admin)
+        created = (
+            await client.post(URL, json=_draft(scheduled_for=_tomorrow_at(10)), headers=headers)
+        ).json()
+        cancelled = await client.post(f"{URL}/{created['id']}/stop", headers=headers)
+        assert cancelled.status_code == 200, cancelled.text
+        assert cancelled.json()["status"] == "cancelled"
+        again = await client.post(f"{URL}/{created['id']}/stop", headers=headers)
+        assert again.status_code == 409
+        actions = set(
+            await session.scalars(
+                select(AuditLog.action).where(AuditLog.entity_id == uuid.UUID(created["id"]))
+            )
+        )
+        assert actions == {"announcement_scheduled", "announcement_cancelled"}
+
+        await _make_due(session, created["id"])
+        assert await repo.start_due(session, datetime.now(UTC), TZ_NAME) is None
+
+
+class TestStartDue:
+    async def test_takes_the_families_of_the_day_it_starts(
+        self, client, session, admin, auth_headers, family, bot
+    ) -> None:
+        await _make_old(session)
+        await family()
+        created = (
+            await client.post(
+                URL,
+                json=_draft(kind="news", scheduled_for=_tomorrow_at(10)),
+                headers=auth_headers(admin),
+            )
+        ).json()
+        joined_later = await family()
+        opted_out = await family(news_opt_out=True)
+        await _make_due(session, created["id"])
+
+        started = await repo.start_due(session, datetime.now(UTC), TZ_NAME)
+        assert started is not None and str(started.id) == created["id"]
+        assert started.status == "sending"
+        assert started.started_at is not None
+        chats = set(
+            await session.scalars(
+                select(AnnouncementDelivery.chat_id).where(
+                    AnnouncementDelivery.announcement_id == started.id
+                )
+            )
+        )
+        assert joined_later in chats
+        assert opted_out not in chats
+
+    async def test_waits_for_the_one_going_out_and_the_interval(
+        self, client, session, admin, auth_headers, family, bot
+    ) -> None:
+        await _make_old(session)
+        await family()
+        headers = auth_headers(admin)
+        scheduled = (
+            await client.post(URL, json=_draft(scheduled_for=_tomorrow_at(10)), headers=headers)
+        ).json()
+        assert (await client.post(URL, json=_draft(), headers=headers)).status_code == 201
+        await _make_due(session, scheduled["id"])
+
+        assert await repo.start_due(session, datetime.now(UTC), TZ_NAME) is None  # still sending
+        await session.execute(
+            update(Announcement).where(Announcement.status == "sending").values(status="done")
+        )
+        assert await repo.start_due(session, datetime.now(UTC), TZ_NAME) is None  # too soon
+        await _make_old(session)
+        started = await repo.start_due(session, datetime.now(UTC), TZ_NAME)
+        assert started is not None and str(started.id) == scheduled["id"]
+
+
+FAMILY_URL = "/api/v1/users/me/announcements"
+NOTIFICATIONS_URL = "/api/v1/users/me/notifications"
+
+
+async def _sent(session, admin, *, kind="important", started_at=None, status="done", **texts):
+    item = await repo.create(
+        session,
+        created_by=admin.id,
+        text_ru=texts.get("text_ru", "Клиника закрыта 1 января."),
+        text_uz=texts.get("text_uz", "Klinika 1-yanvar yopiq."),
+        button_url=None,
+        button_label_ru=None,
+        button_label_uz=None,
+        kind=kind,
+        recipients={},
+    )
+    item.status = status
+    if started_at is not None:
+        item.started_at = started_at
+    await session.flush()
+    return item
+
+
+class TestFamilyList:
+    async def test_in_the_readers_language_newest_first(
+        self, client, session, admin, make_user, auth_headers
+    ) -> None:
+        parent = await make_user(UserRole.PARENT)
+        parent.language = "uz"
+        first = await _sent(session, admin)
+        second = await _sent(session, admin, kind="news", text_ru="Новый рецепт")
+        await session.flush()
+
+        response = await client.get(FAMILY_URL, headers=auth_headers(parent))
+        assert response.status_code == 200, response.text
+        body = response.json()
+        ids = [item["id"] for item in body["items"]]
+        assert ids.index(str(second.id)) < ids.index(str(first.id))
+        mine = next(item for item in body["items"] if item["id"] == str(first.id))
+        assert mine["text"] == "Klinika 1-yanvar yopiq."
+        assert mine["unread"] is True
+        assert body["unread"] >= 2
+
+    async def test_called_off_and_waiting_ones_are_not_listed(
+        self, client, session, admin, make_user, auth_headers
+    ) -> None:
+        parent = await make_user(UserRole.PARENT)
+        stopped = await _sent(session, admin, status="stopped")
+        scheduled = await repo.create(
+            session,
+            created_by=admin.id,
+            text_ru="Потом",
+            text_uz=None,
+            button_url=None,
+            button_label_ru=None,
+            button_label_uz=None,
+            scheduled_for=datetime.now(UTC) + timedelta(days=1),
+        )
+        await session.flush()
+        ids = {
+            item["id"]
+            for item in (await client.get(FAMILY_URL, headers=auth_headers(parent))).json()["items"]
+        }
+        assert str(stopped.id) not in ids
+        assert str(scheduled.id) not in ids
+
+    async def test_seen_clears_the_mark(
+        self, client, session, admin, make_user, auth_headers
+    ) -> None:
+        parent = await make_user(UserRole.PARENT)
+        await _sent(session, admin)
+        headers = auth_headers(parent)
+        assert (await client.get(FAMILY_URL, headers=headers)).json()["unread"] >= 1
+
+        seen = await client.post(f"{FAMILY_URL}/seen", headers=headers)
+        assert seen.status_code == 200, seen.text
+        assert seen.json()["unread"] == 0
+        assert not [item for item in seen.json()["items"] if item["unread"]]
+
+    async def test_before_the_account_nothing_is_unread(
+        self, client, session, admin, make_user, auth_headers
+    ) -> None:
+        parent = await make_user(UserRole.PARENT)
+        old = await _sent(session, admin, started_at=datetime.now(UTC) - timedelta(days=60))
+        await session.execute(
+            update(type(parent))
+            .where(type(parent).id == parent.id)
+            .values(created_at=datetime.now(UTC) - timedelta(days=1))
+        )
+        body = (await client.get(FAMILY_URL, headers=auth_headers(parent))).json()
+        listed = next(item for item in body["items"] if item["id"] == str(old.id))
+        assert listed["unread"] is False
+
+    async def test_news_turned_off_does_not_count(
+        self, client, session, admin, make_user, auth_headers
+    ) -> None:
+        parent = await make_user(UserRole.PARENT)
+        parent.news_opt_out = True
+        headers = auth_headers(parent)
+        await client.post(f"{FAMILY_URL}/seen", headers=headers)
+        news = await _sent(session, admin, kind="news")
+        body = (await client.get(FAMILY_URL, headers=headers)).json()
+        assert body["unread"] == 0
+        listed = next(item for item in body["items"] if item["id"] == str(news.id))
+        assert listed["unread"] is False
+
+    @pytest.mark.parametrize("role", [UserRole.DOCTOR, UserRole.DIETITIAN, UserRole.ADMIN])
+    async def test_families_only(self, client, make_user, auth_headers, role) -> None:
+        headers = auth_headers(await make_user(role))
+        assert (await client.get(FAMILY_URL, headers=headers)).status_code == 403
+        assert (await client.post(f"{FAMILY_URL}/seen", headers=headers)).status_code == 403
+        assert (await client.get(NOTIFICATIONS_URL, headers=headers)).status_code == 403
+        assert (
+            await client.put(NOTIFICATIONS_URL, json={"news": False}, headers=headers)
+        ).status_code == 403
+
+
+class TestNotifications:
+    async def test_news_on_by_default_and_turned_off_with_a_record(
+        self, client, session, make_user, auth_headers
+    ) -> None:
+        parent = await make_user(UserRole.PARENT)
+        headers = auth_headers(parent)
+        assert (await client.get(NOTIFICATIONS_URL, headers=headers)).json() == {"news": True}
+
+        off = await client.put(NOTIFICATIONS_URL, json={"news": False}, headers=headers)
+        assert off.status_code == 200, off.text
+        assert off.json() == {"news": False}
+        await session.refresh(parent)
+        assert parent.news_opt_out is True
+        logged = (
+            await session.scalars(
+                select(AuditLog).where(
+                    AuditLog.entity_id == parent.id, AuditLog.action == "notifications_changed"
+                )
+            )
+        ).one()
+        assert logged.after == {"news": False}
+
+        # The same value again changes nothing and logs nothing.
+        await client.put(NOTIFICATIONS_URL, json={"news": False}, headers=headers)
+        count = await session.scalar(
+            select(func.count())
+            .select_from(AuditLog)
+            .where(AuditLog.entity_id == parent.id, AuditLog.action == "notifications_changed")
+        )
+        assert count == 1
+
+    async def test_unknown_fields_are_refused(self, client, make_user, auth_headers) -> None:
+        headers = auth_headers(await make_user(UserRole.PARENT))
+        response = await client.put(
+            NOTIFICATIONS_URL, json={"news": False, "important": False}, headers=headers
+        )
+        assert response.status_code == 422
+
+
+class TestStartDueGuards:
+    async def _scheduled(self, client, session, admin, auth_headers, *, due: datetime) -> str:
+        created = (
+            await client.post(
+                URL, json=_draft(scheduled_for=_tomorrow_at(10)), headers=auth_headers(admin)
+            )
+        ).json()
+        await session.execute(
+            update(Announcement)
+            .where(Announcement.id == uuid.UUID(created["id"]))
+            .values(scheduled_for=due)
+        )
+        await session.flush()
+        return created["id"]
+
+    async def test_not_at_night(
+        self, client, session, admin, auth_headers, family, bot, monkeypatch
+    ) -> None:
+        monkeypatch.undo()  # the real hours
+        monkeypatch.setattr(service.telegram_bot, "credentials", bot_credentials(bot))
+        await _make_old(session)
+        await family()
+        night = datetime.combine(datetime.now(TZ).date(), time(23, 30), tzinfo=TZ)
+        announcement_id = await self._scheduled(
+            client, session, admin, auth_headers, due=night - timedelta(minutes=1)
+        )
+        assert await repo.start_due(session, night, TZ_NAME) is None
+        item = await session.get(Announcement, uuid.UUID(announcement_id))
+        assert item is not None and item.status == "scheduled"
+
+    async def test_too_late_is_called_off(
+        self, client, session, admin, auth_headers, family, bot
+    ) -> None:
+        await _make_old(session)
+        await family()
+        announcement_id = await self._scheduled(
+            client, session, admin, auth_headers, due=datetime.now(UTC) - timedelta(hours=4)
+        )
+        assert await repo.start_due(session, datetime.now(UTC), TZ_NAME) is None
+        item = await session.get(Announcement, uuid.UUID(announcement_id))
+        assert item is not None
+        await session.refresh(item)
+        assert (item.status, item.stop_reason) == ("cancelled", "missed")
+        listed = (await client.get(URL, headers=auth_headers(admin))).json()["items"]
+        shown = next(row for row in listed if row["id"] == announcement_id)
+        assert shown["stop_reason"] == "missed"
+
+
+class TestSkipGone:
+    async def test_news_turned_off_since_is_skipped(
+        self, client, session, admin, auth_headers, family, bot, make_user
+    ) -> None:
+        reader = await family()
+        response = await client.post(URL, json=_draft(kind="news"), headers=auth_headers(admin))
+        announcement_id = uuid.UUID(response.json()["id"])
+        account = (
+            await session.scalars(select(TelegramAccount).where(TelegramAccount.chat_id == reader))
+        ).one()
+        parent = await session.get(type(admin), account.parent_id)
+        assert parent is not None
+        parent.news_opt_out = True
+        await session.flush()
+
+        await repo.skip_gone(session, announcement_id, "news")
+        status = await session.scalar(
+            select(AnnouncementDelivery.status).where(
+                AnnouncementDelivery.announcement_id == announcement_id,
+                AnnouncementDelivery.chat_id == reader,
+            )
+        )
+        assert status == "skipped"
+
+    async def test_all_news_turned_off_says_so(
+        self, client, admin, auth_headers, family, bot, session
+    ) -> None:
+        await session.execute(update(type(admin)).values(news_opt_out=True))
+        await family(news_opt_out=True)
+        response = await client.post(URL, json=_draft(kind="news"), headers=auth_headers(admin))
+        assert response.status_code == 409
+        assert "отключили новости" in response.json()["error"]["message"]
+
+
+class TestMiniAppContract:
+    """The Mini App reads these shapes (`apps/miniapp/src/features/announcements`)."""
+
+    async def test_shapes(self, client, session, admin, make_user, auth_headers) -> None:
+        parent = await make_user(UserRole.PARENT)
+        await _sent(session, admin)
+        headers = auth_headers(parent)
+        body = (await client.get(FAMILY_URL, headers=headers)).json()
+        assert set(body) == {"items", "unread"}
+        assert set(body["items"][0]) == {
+            "id",
+            "kind",
+            "text",
+            "button_url",
+            "button_label",
+            "sent_at",
+            "unread",
+        }
+        seen = (await client.post(f"{FAMILY_URL}/seen", headers=headers)).json()
+        assert set(seen) == {"items", "unread"}
+        assert (await client.get(NOTIFICATIONS_URL, headers=headers)).json() == {"news": True}
