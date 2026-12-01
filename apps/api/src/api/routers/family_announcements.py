@@ -1,5 +1,6 @@
 """`/users/me/announcements` and `/users/me/notifications` — the clinic's
-messages as a family reads them in the Mini App (ADR-0097, stage 2).
+messages as a family reads them in the Mini App (ADR-0097, stage 2) — and
+`/users/me/staff-announcement`, the banner staff read in the cabinet (stage 3).
 
 A message in a chat is lost when the bot changes and scrolls away among
 reminders; the list keeps the last half-year of what the clinic said, in the
@@ -26,12 +27,21 @@ from ..schemas_announcements import (
     FamilyAnnouncement,
     FamilyAnnouncements,
     NotificationSettings,
+    StaffBanner,
+    StaffBannerState,
 )
 
 router = APIRouter(
     prefix="/users/me",
     tags=["users"],
     dependencies=[Depends(require_roles(UserRole.PARENT))],
+)
+
+#: Staff read their announcements as a banner in the cabinet (stage 3).
+staff_router = APIRouter(
+    prefix="/users/me",
+    tags=["users"],
+    dependencies=[Depends(require_roles(*repo.STAFF_ROLES))],
 )
 
 
@@ -46,7 +56,7 @@ async def list_my_announcements(user: CurrentUserDep, session: SessionDep) -> Fa
     language = languages.effective(me.language)
     seen = max((m for m in (me.announcements_seen_at, me.created_at) if m), default=None)
     items: list[FamilyAnnouncement] = []
-    for item in await repo.for_family(session, now):
+    for item in await repo.for_family(session, me, now):
         use_uz = language == "uz" and bool(item.text_uz)
         sent_at = item.started_at or item.created_at
         kind = rules.kind_of(item.kind)
@@ -127,3 +137,42 @@ async def update_my_notifications(
             ip=client_address(request),
         )
     return NotificationSettings(news=not me.news_opt_out)
+
+
+@staff_router.get(
+    "/staff-announcement",
+    response_model=StaffBannerState,
+    summary="Объявление для персонала, которое ещё не закрыто",
+)
+async def read_staff_banner(user: CurrentUserDep, session: SessionDep) -> StaffBannerState:
+    me = await users_repo.get(session, user.id)
+    if me is None:
+        raise ApiError(ErrorCode.NOT_FOUND, "Учётная запись не найдена.")
+    item = await repo.staff_banner(session, me, datetime.now(UTC))
+    if item is None:
+        return StaffBannerState(banner=None)
+    author = await users_repo.get(session, item.created_by)
+    return StaffBannerState(
+        banner=StaffBanner(
+            id=item.id,
+            text=item.text_ru.strip(),
+            button_url=item.button_url,
+            button_label=item.button_label_ru,
+            sent_at=item.started_at or item.created_at,
+            author_name=author.full_name if author is not None else None,
+        )
+    )
+
+
+@staff_router.post(
+    "/staff-announcement/seen",
+    response_model=StaffBannerState,
+    summary="Закрыть объявление для персонала",
+)
+async def close_staff_banner(user: CurrentUserDep, session: SessionDep) -> StaffBannerState:
+    me = await users_repo.get(session, user.id)
+    if me is None:
+        raise ApiError(ErrorCode.NOT_FOUND, "Учётная запись не найдена.")
+    await repo.mark_seen(session, me, datetime.now(UTC))
+    await session.refresh(me)
+    return await read_staff_banner(user, session)

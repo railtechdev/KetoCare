@@ -39,7 +39,11 @@ from ..schemas_announcements import (
     AnnouncementView,
     AnnouncementWarning,
     Audience,
+    TranslationDraft,
+    TranslationRequest,
+    TranslationWarning,
 )
+from . import queue as queue_service
 
 TASK = "send_announcement"
 
@@ -56,17 +60,29 @@ def _now() -> datetime:
 
 
 async def audience(
-    session: AsyncSession, settings: Settings, kind: rules.Kind = "important"
+    session: AsyncSession,
+    settings: Settings,
+    kind: rules.Kind = "important",
+    target: rules.Target = "families",
 ) -> Audience:
-    chats = await repo.audience(session, kind)
-    return await _audience(session, settings, chats, kind)
+    if target == "staff":
+        kind = "important"
+    chats = await repo.audience(session, kind, target)
+    return await _audience(session, settings, chats, kind, target)
 
 
 async def _audience(
-    session: AsyncSession, settings: Settings, chats: dict[int, Language], kind: rules.Kind
+    session: AsyncSession,
+    settings: Settings,
+    chats: dict[int, Language],
+    kind: rules.Kind,
+    target: rules.Target,
 ) -> Audience:
     uz = sum(1 for language in chats.values() if language == "uz")
-    opted_out = len(await repo.audience(session)) - len(chats) if kind == "news" else 0
+    opted_out = (
+        len(await repo.audience(session, "important", target)) - len(chats) if kind == "news" else 0
+    )
+    total = await repo.staff_count(session) if target == "staff" else len(chats)
     bot = await telegram_bot.credentials(session, settings)
     in_progress = bool(await repo.sending(session))
     last = await repo.latest(session)
@@ -75,8 +91,9 @@ async def _audience(
     )
     return Audience(
         kind=kind,
-        total=len(chats),
-        ru=len(chats) - uz,
+        audience=target,
+        total=total,
+        ru=total - uz,
         uz=uz,
         opted_out=max(opted_out, 0),
         bot_connected=bool(bot.token),
@@ -91,14 +108,18 @@ def _clean(value: str | None) -> str | None:
 
 
 def _normalized(draft: AnnouncementDraft) -> AnnouncementDraft:
+    """Trimmed; a staff banner is Russian and `important` — the cabinet is Russian."""
+
     url = _clean(draft.button_url)
+    staff = draft.audience == "staff"
     return AnnouncementDraft(
         text_ru=draft.text_ru.strip(),
-        text_uz=_clean(draft.text_uz),
+        text_uz=None if staff else _clean(draft.text_uz),
         button_url=url,
         button_label_ru=_clean(draft.button_label_ru) if url else None,
-        button_label_uz=_clean(draft.button_label_uz) if url else None,
-        kind=draft.kind,
+        button_label_uz=_clean(draft.button_label_uz) if url and not staff else None,
+        kind="important" if staff else draft.kind,
+        audience=draft.audience,
         scheduled_for=draft.scheduled_for,
     )
 
@@ -169,10 +190,10 @@ async def check(
     """What sending this draft would do: who receives it, what they read, what is odd."""
 
     draft = _normalized(draft)
-    chats = await repo.audience(session, draft.kind)
+    chats = await repo.audience(session, draft.kind, draft.audience)
     _validate(draft, settings, chats)
     return AnnouncementCheck(
-        audience=await _audience(session, settings, chats, draft.kind),
+        audience=await _audience(session, settings, chats, draft.kind, draft.audience),
         warnings=_warnings(draft),
         preview_ru=rules.render(draft.text_ru, "ru", draft.kind),
         preview_uz=rules.render(draft.text_uz, "uz", draft.kind) if draft.text_uz else None,
@@ -195,33 +216,34 @@ async def send(
 
     await repo.lock(session)
     draft = _normalized(body)
-    chats = await repo.audience(session, draft.kind)
+    chats = await repo.audience(session, draft.kind, draft.audience)
     _validate(draft, settings, chats)
     scheduled = draft.scheduled_for is not None
+    # A staff banner goes to no chat: no bot, no queue, no interval.
+    staff = draft.audience == "staff"
 
     def conflict(reason: str, message: str, **details: object) -> ApiError:
         return ApiError(ErrorCode.CONFLICT, message, details={"reason": reason, **details})
 
-    if not (await telegram_bot.credentials(session, settings)).token:
+    if not staff and not (await telegram_bot.credentials(session, settings)).token:
         raise conflict(
             "no_bot",
             "Telegram-бот не подключён — отправлять не через кого. "
             "Подключите его в разделе «Интеграции».",
         )
-    if not chats and not scheduled:
-        raise conflict(
-            "no_recipients",
-            "Все семьи отключили новости — отправлять некому. Важное объявление получат все."
-            if draft.kind == "news" and await repo.audience(session)
-            else "Ни одна семья ещё не подключила Telegram.",
-        )
-    if not scheduled and await repo.sending(session):
+    if staff:
+        if not await repo.staff_count(session):
+            raise conflict("no_recipients", "В системе нет ни одного сотрудника.")
+    elif not chats and not scheduled:
+        raise conflict("no_recipients", await _nobody(session, draft))
+    if not staff and not scheduled and await repo.sending(session):
         raise conflict(
             "sending", "Предыдущее объявление ещё отправляется. Дождитесь, пока оно уйдёт всем."
         )
     last = await repo.latest(session)
     if (
         not scheduled
+        and not staff
         and last is not None
         and last.started_at is not None
         and last.started_at + rules.INTERVAL > _now()
@@ -250,6 +272,7 @@ async def send(
         button_label_ru=draft.button_label_ru,
         button_label_uz=draft.button_label_uz,
         kind=draft.kind,
+        target=draft.audience,
         scheduled_for=draft.scheduled_for,
         recipients=None if scheduled else chats,
     )
@@ -267,19 +290,20 @@ async def send(
         ip=ip,
         after={
             "kind": draft.kind,
+            "audience": draft.audience,
             "text_ru": draft.text_ru,
             "text_uz": draft.text_uz,
             "button_url": draft.button_url,
             "scheduled_for": draft.scheduled_for.isoformat() if draft.scheduled_for else None,
             # Scheduled: how many it would reach today; the count is taken again
             # when it starts.
-            "recipients": len(chats),
+            "recipients": await repo.staff_count(session) if staff else len(chats),
             "recipients_ru": len(chats) - uz,
             "recipients_uz": uz,
             "warnings": warnings,
         },
     )
-    if not scheduled:
+    if not scheduled and not staff:
         after_commit.defer(session, TASK, str(announcement.id))
     return announcement
 
@@ -306,6 +330,7 @@ async def views(session: AsyncSession, items: Sequence[Announcement]) -> list[An
             button_label_ru=item.button_label_ru,
             button_label_uz=item.button_label_uz,
             kind=rules.kind_of(item.kind),
+            audience=rules.target_of(item.audience),
             status=_status(item.status),
             scheduled_for=item.scheduled_for,
             started_at=item.started_at,
@@ -347,6 +372,19 @@ async def stop(
     announcement = await repo.get(session, announcement_id)
     if announcement is None:
         raise ApiError(ErrorCode.NOT_FOUND, "Объявление не найдено.")
+    if await repo.withdraw(session, announcement_id):
+        # A staff banner shown by mistake comes down for everyone.
+        await audit_repo.write_audit_log(
+            session,
+            user_id=actor.id,
+            action="announcement_stopped",
+            entity="announcements",
+            entity_id=announcement_id,
+            ip=ip,
+            after={"audience": "staff", "withdrawn": True},
+        )
+        await session.refresh(announcement)
+        return announcement
     if await repo.cancel(session, announcement_id):
         await audit_repo.write_audit_log(
             session,
@@ -381,3 +419,86 @@ async def stop(
 
 def _iso(moment: datetime | None) -> str | None:
     return moment.isoformat() if moment else None
+
+
+async def _nobody(session: AsyncSession, draft: AnnouncementDraft) -> str:
+    """Why an announcement sent now would reach no chat — in words the admin can act on."""
+
+    if draft.kind == "news" and await repo.audience(session, "important", draft.audience):
+        return "Все эти семьи отключили новости — отправлять некому. Важное объявление получат все."
+    if draft.audience == "on_therapy" and await repo.audience(session):
+        return "Ни у одной семьи, подключившей Telegram, терапия сейчас не идёт."
+    return "Ни одна семья ещё не подключила Telegram."
+
+
+TRANSLATE_TASK = "translate_announcement"
+#: The administrator waits at the form; the worker's own call allows 40 s.
+TRANSLATE_TIMEOUT_S = 45.0
+
+
+async def translate(
+    session: AsyncSession, settings: Settings, *, actor: CurrentUser, body: TranslationRequest
+) -> TranslationDraft:
+    """A draft of the Uzbek text by the model, for the administrator to correct.
+
+    Nothing is stored and nothing is sent: the draft lands in the form field,
+    and the announcement goes out only after a human reads it — rule 6 kept by
+    the shape of the work. A link or @name the draft lost or added is flagged:
+    the families would follow a different address than the Russian text gives.
+    """
+
+    if not body.text_ru.strip():
+        raise ApiError(
+            ErrorCode.VALIDATION_ERROR,
+            "Сначала напишите текст на русском — переводить нечего.",
+            details={"field": "text_ru"},
+        )
+    payload = {
+        "text_ru": body.text_ru.strip(),
+        "button_label_ru": (body.button_label_ru or "").strip() or None,
+    }
+    # The connection goes back to the pool before the wait, as `/ai/recipe-draft`.
+    await session.close()
+    try:
+        answer = await queue_service.run(
+            TRANSLATE_TASK, str(actor.id), payload, timeout_s=TRANSLATE_TIMEOUT_S
+        )
+    except queue_service.TaskTimeout as error:
+        raise _unavailable(
+            "Черновик перевода не успел собраться. Попробуйте ещё раз или напишите текст сами."
+        ) from error
+    except queue_service.TaskLost as error:
+        raise _unavailable("Черновик перевода сейчас недоступен. Попробуйте позже.") from error
+
+    if not isinstance(answer, dict):
+        raise _unavailable("Черновик перевода вернулся в неожиданном виде.")
+    if answer.get("status") == "limited":
+        raise ApiError(ErrorCode.RATE_LIMITED, str(answer.get("message") or "Лимит исчерпан."))
+    if answer.get("status") != "ok":
+        raise _unavailable(str(answer.get("message") or "Черновик перевода сейчас недоступен."))
+
+    text_uz = str(answer.get("text_uz") or "").strip()
+    label = str(answer.get("button_label_uz") or "").strip() or None
+    warnings: list[TranslationWarning] = []
+    if len(text_uz) > rules.TEXT_MAX:
+        text_uz = text_uz[: rules.TEXT_MAX]
+        warnings.append("too_long")
+    if label is not None and len(label) > rules.LABEL_MAX:
+        label = label[: rules.LABEL_MAX]
+        if "too_long" not in warnings:
+            warnings.append("too_long")
+    if rules.contact_marks(payload["text_ru"] or "") != rules.contact_marks(text_uz):
+        warnings.append("links_differ")
+    job_id = answer.get("ai_job_id")
+    return TranslationDraft(
+        text_uz=text_uz,
+        button_label_uz=label if payload["button_label_ru"] else None,
+        warnings=warnings,
+        ai_job_id=uuid.UUID(str(job_id)) if job_id else None,
+    )
+
+
+def _unavailable(message: str) -> ApiError:
+    """503 with a code from the list: "not now" differs from "never" (`routers/ai.py`)."""
+
+    return ApiError(ErrorCode.INTERNAL, message, status_code=503)

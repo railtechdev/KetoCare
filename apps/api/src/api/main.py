@@ -120,6 +120,7 @@ def create_app() -> FastAPI:
     v1.include_router(intake.router)
     v1.include_router(dictionaries.router)
     v1.include_router(family_announcements.router)
+    v1.include_router(family_announcements.staff_router)
     v1.include_router(staff.router)
     v1.include_router(admin.router)
     v1.include_router(admin_ai.router)

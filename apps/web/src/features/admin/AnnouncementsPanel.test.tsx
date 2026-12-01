@@ -26,6 +26,7 @@ i18n.addResourceBundle("ru", "admin", adminRu, true, true);
 
 const AUDIENCE: AnnouncementAudience = {
   kind: "important",
+  audience: "families",
   opted_out: 0,
   total: 23,
   ru: 15,
@@ -45,6 +46,7 @@ const SENT: Announcement = {
   button_label_ru: "Открыть",
   button_label_uz: "Ochish",
   kind: "important",
+  audience: "families",
   status: "done",
   scheduled_for: null,
   started_at: "2026-11-30T10:00:00Z",
@@ -227,6 +229,7 @@ describe("AnnouncementsPanel", () => {
           button_label_ru: null,
           button_label_uz: null,
           kind: "important",
+          audience: "families",
           scheduled_for: null,
           acknowledged_warnings: false,
         },
@@ -388,6 +391,85 @@ describe("AnnouncementsPanel", () => {
     render(<AnnouncementsPanel />, { wrapper });
     expect(
       await screen.findByText(/Новости отключили: 3\./),
+    ).toBeInTheDocument();
+  });
+
+  it("shows a banner to staff in Russian only", async () => {
+    serve();
+    (api.POST as Mock).mockImplementation((path: string) =>
+      Promise.resolve({
+        data: path.endsWith("/check")
+          ? { ...checkResult(), preview_uz: null }
+          : { ...SENT, audience: "staff" },
+      }),
+    );
+    const user = userEvent.setup();
+    render(<AnnouncementsPanel />, { wrapper });
+    await user.click(
+      await screen.findByRole("button", { name: "Новое объявление" }),
+    );
+    await user.click(screen.getByRole("radio", { name: "Персоналу" }));
+    expect(
+      screen.queryByLabelText("На узбекском (латиницей)"),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("radio", { name: "Новости" })).toBeNull();
+    await user.type(screen.getByLabelText("На русском"), "Новый раздел.");
+    await user.click(
+      screen.getByRole("button", { name: "Проверить и отправить" }),
+    );
+    const dialog = await screen.findByRole("alertdialog");
+    expect(
+      within(dialog).getByText("Показать объявление персоналу?"),
+    ).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Показать" }));
+    await waitFor(() =>
+      expect(api.POST).toHaveBeenLastCalledWith(
+        "/api/v1/admin/announcements",
+        expect.objectContaining({
+          body: expect.objectContaining({
+            audience: "staff",
+            kind: "important",
+            text_uz: null,
+          }),
+        }),
+      ),
+    );
+  });
+
+  it("drafts the Uzbek text into the field and says to check it", async () => {
+    serve();
+    (api.POST as Mock).mockImplementation((path: string) =>
+      Promise.resolve({
+        data: path.endsWith("/translate")
+          ? {
+              text_uz: "Botni almashtirdik.",
+              button_label_uz: null,
+              warnings: ["links_differ"],
+              ai_job_id: null,
+            }
+          : checkResult(),
+      }),
+    );
+    const user = userEvent.setup();
+    render(<AnnouncementsPanel />, { wrapper });
+    await user.click(
+      await screen.findByRole("button", { name: "Новое объявление" }),
+    );
+    await user.type(screen.getByLabelText("На русском"), "Мы сменили бота.");
+    await user.click(
+      screen.getByRole("button", { name: "Черновик на узбекском" }),
+    );
+    await waitFor(() =>
+      expect(screen.getByLabelText("На узбекском (латиницей)")).toHaveValue(
+        "Botni almashtirdik.",
+      ),
+    );
+    expect(api.POST).toHaveBeenCalledWith(
+      "/api/v1/admin/announcements/translate",
+      { body: { text_ru: "Мы сменили бота.", button_label_ru: null } },
+    );
+    expect(
+      screen.getByText(/Ссылки в переводе не совпадают/),
     ).toBeInTheDocument();
   });
 });

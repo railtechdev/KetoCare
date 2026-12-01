@@ -965,3 +965,331 @@ class TestMiniAppContract:
         seen = (await client.post(f"{FAMILY_URL}/seen", headers=headers)).json()
         assert set(seen) == {"items", "unread"}
         assert (await client.get(NOTIFICATIONS_URL, headers=headers)).json() == {"news": True}
+
+
+# --- Stage 3: families on therapy, staff banner, Uzbek draft ------------------
+
+
+async def _end_therapy(session, chat_id: int) -> None:
+    from core.models import MedicalProfile
+    from core.models.enums import TherapyEndReason
+
+    links = (
+        await session.scalars(select(TelegramAccount).where(TelegramAccount.chat_id == chat_id))
+    ).all()
+    for link in links:
+        session.add(
+            MedicalProfile(
+                patient_id=link.patient_id,
+                therapy_ended_on=datetime.now(UTC).date(),
+                therapy_end_reason=TherapyEndReason.COURSE_COMPLETED,
+            )
+        )
+    await session.flush()
+
+
+class TestOnTherapy:
+    async def test_only_children_whose_therapy_goes_on(
+        self, client, session, admin, auth_headers, family, bot
+    ) -> None:
+        await _make_old(session)
+        on = await family()
+        ended = await family()
+        await _end_therapy(session, ended)
+        headers = auth_headers(admin)
+
+        everyone = (
+            await client.get(f"{URL}/audience", params={"audience": "families"}, headers=headers)
+        ).json()
+        therapy = (
+            await client.get(f"{URL}/audience", params={"audience": "on_therapy"}, headers=headers)
+        ).json()
+        assert therapy["audience"] == "on_therapy"
+        assert everyone["total"] - therapy["total"] >= 1
+
+        sent = await client.post(URL, json=_draft(audience="on_therapy"), headers=headers)
+        assert sent.status_code == 201, sent.text
+        assert sent.json()["audience"] == "on_therapy"
+        chats = set(
+            await session.scalars(
+                select(AnnouncementDelivery.chat_id).where(
+                    AnnouncementDelivery.announcement_id == uuid.UUID(sent.json()["id"])
+                )
+            )
+        )
+        assert on in chats
+        assert ended not in chats
+
+
+STAFF_URL = "/api/v1/users/me/staff-announcement"
+
+
+class TestStaffBanner:
+    async def test_shown_to_staff_until_closed_and_never_to_families(
+        self, client, session, admin, make_user, auth_headers, bot, enqueued
+    ) -> None:
+        bot["token"] = ""  # a banner needs no bot
+        doctor = await make_user(UserRole.DOCTOR)
+        parent = await make_user(UserRole.PARENT)
+        response = await client.post(
+            URL,
+            json=_draft(
+                audience="staff",
+                kind="news",
+                text_ru="С понедельника новый раздел «Объявления».",
+                text_uz="Bu yerda bo‘lmasligi kerak.",
+            ),
+            headers=auth_headers(admin),
+        )
+        assert response.status_code == 201, response.text
+        body = response.json()
+        assert (body["audience"], body["kind"], body["status"]) == ("staff", "important", "done")
+        assert body["text_uz"] is None
+        assert body["counts"]["total"] == 0
+        assert not [task for task, _ in enqueued if task == "send_announcement"]
+
+        banner = (await client.get(STAFF_URL, headers=auth_headers(doctor))).json()["banner"]
+        assert banner["id"] == body["id"]
+        assert banner["text"] == "С понедельника новый раздел «Объявления»."
+
+        family_list = (await client.get(FAMILY_URL, headers=auth_headers(parent))).json()
+        assert body["id"] not in {item["id"] for item in family_list["items"]}
+
+        closed = await client.post(f"{STAFF_URL}/seen", headers=auth_headers(doctor))
+        assert closed.status_code == 200
+        assert closed.json() == {"banner": None}
+
+    async def test_does_not_hold_back_the_families(
+        self, client, session, admin, auth_headers, family, bot
+    ) -> None:
+        await _make_old(session)
+        await family()
+        headers = auth_headers(admin)
+        staff = await client.post(URL, json=_draft(audience="staff"), headers=headers)
+        assert staff.status_code == 201
+        families = await client.post(URL, json=_draft(), headers=headers)
+        assert families.status_code == 201, families.text
+
+    async def test_staff_audience_counts_people(
+        self, client, admin, make_user, auth_headers
+    ) -> None:
+        headers = auth_headers(admin)
+        before = (
+            await client.get(f"{URL}/audience", params={"audience": "staff"}, headers=headers)
+        ).json()["total"]
+        await make_user(UserRole.DIETITIAN)
+        await make_user(UserRole.PARENT)
+        after = (
+            await client.get(f"{URL}/audience", params={"audience": "staff"}, headers=headers)
+        ).json()
+        assert after["total"] - before == 1
+        assert after["uz"] == 0
+
+    async def test_parents_have_no_banner(self, client, make_user, auth_headers) -> None:
+        headers = auth_headers(await make_user(UserRole.PARENT))
+        assert (await client.get(STAFF_URL, headers=headers)).status_code == 403
+        assert (await client.post(f"{STAFF_URL}/seen", headers=headers)).status_code == 403
+
+
+TRANSLATE_URL = f"{URL}/translate"
+
+
+@pytest.fixture
+def translator(monkeypatch):
+    from api.services import queue as queue_service
+
+    state: dict = {"answer": None, "calls": []}
+
+    async def run(task, *args, timeout_s):
+        state["calls"].append((task, args))
+        return state["answer"]
+
+    monkeypatch.setattr(queue_service, "run", run)
+    return state
+
+
+class TestTranslate:
+    async def test_draft_lands_in_the_form_and_nothing_is_stored(
+        self, client, session, admin, auth_headers, translator
+    ) -> None:
+        translator["answer"] = {
+            "status": "ok",
+            "text_uz": "Botni almashtirdik: https://t.me/ketocare_new_bot",
+            "button_label_uz": "Ochish",
+            "ai_job_id": str(uuid.uuid4()),
+        }
+        before = await session.scalar(select(func.count()).select_from(Announcement))
+        response = await client.post(
+            TRANSLATE_URL,
+            json={
+                "text_ru": "Мы сменили бота: https://t.me/ketocare_new_bot",
+                "button_label_ru": "Открыть",
+            },
+            headers=auth_headers(admin),
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["text_uz"].startswith("Botni almashtirdik")
+        assert body["button_label_uz"] == "Ochish"
+        assert body["warnings"] == []
+        task, args = translator["calls"][0]
+        assert task == "translate_announcement"
+        assert args[0] == str(admin.id)
+        assert await session.scalar(select(func.count()).select_from(Announcement)) == before
+
+    async def test_a_lost_link_is_flagged(self, client, admin, auth_headers, translator) -> None:
+        translator["answer"] = {"status": "ok", "text_uz": "Botni almashtirdik.", "ai_job_id": None}
+        response = await client.post(
+            TRANSLATE_URL,
+            json={"text_ru": "Мы сменили бота: https://t.me/ketocare_new_bot"},
+            headers=auth_headers(admin),
+        )
+        assert response.json()["warnings"] == ["links_differ"]
+        assert response.json()["button_label_uz"] is None
+
+    @pytest.mark.parametrize(
+        ("answer", "status"),
+        [({"status": "limited", "message": "Хватит"}, 429), ({"status": "unavailable"}, 503)],
+    )
+    async def test_refusals(self, client, admin, auth_headers, translator, answer, status) -> None:
+        translator["answer"] = answer
+        response = await client.post(
+            TRANSLATE_URL, json={"text_ru": "Клиника закрыта."}, headers=auth_headers(admin)
+        )
+        assert response.status_code == status
+
+    @pytest.mark.parametrize("role", [UserRole.DOCTOR, UserRole.DIETITIAN, UserRole.PARENT])
+    async def test_administrator_only(self, client, make_user, auth_headers, role) -> None:
+        response = await client.post(
+            TRANSLATE_URL,
+            json={"text_ru": "Клиника закрыта."},
+            headers=auth_headers(await make_user(role)),
+        )
+        assert response.status_code == 403
+
+
+class TestCabinetContract:
+    """The cabinet reads these shapes: the staff banner
+    (`apps/web/src/features/auth/StaffAnnouncement.tsx`) and the Uzbek draft
+    (`apps/web/src/features/admin/AnnouncementsPanel.tsx`)."""
+
+    async def test_staff_banner_shape(
+        self, client, session, admin, make_user, auth_headers, bot
+    ) -> None:
+        doctor = await make_user(UserRole.DOCTOR)
+        await client.post(URL, json=_draft(audience="staff"), headers=auth_headers(admin))
+        body = (await client.get(STAFF_URL, headers=auth_headers(doctor))).json()
+        assert set(body) == {"banner"}
+        assert set(body["banner"]) == {
+            "id",
+            "text",
+            "button_url",
+            "button_label",
+            "sent_at",
+            "author_name",
+        }
+
+    async def test_translation_shape(self, client, admin, auth_headers, translator) -> None:
+        translator["answer"] = {"status": "ok", "text_uz": "Klinika yopiq.", "ai_job_id": None}
+        body = (
+            await client.post(
+                TRANSLATE_URL, json={"text_ru": "Клиника закрыта."}, headers=auth_headers(admin)
+            )
+        ).json()
+        assert set(body) == {"text_uz", "button_label_uz", "warnings", "ai_job_id"}
+
+
+class TestStage3ReviewFixes:
+    async def test_on_therapy_is_not_listed_to_a_family_whose_therapy_ended(
+        self, client, session, admin, make_user, make_patient, auth_headers
+    ) -> None:
+        from core.models import ParentPatient
+
+        async def parent_of_child(*, ended: bool):
+            parent = await make_user(UserRole.PARENT)
+            patient = await make_patient()
+            session.add(ParentPatient(parent_id=parent.id, patient_id=patient.id))
+            if ended:
+                from core.models import MedicalProfile
+                from core.models.enums import TherapyEndReason
+
+                session.add(
+                    MedicalProfile(
+                        patient_id=patient.id,
+                        therapy_ended_on=datetime.now(UTC).date(),
+                        therapy_end_reason=TherapyEndReason.COURSE_COMPLETED,
+                    )
+                )
+            await session.flush()
+            return parent
+
+        going_on = await parent_of_child(ended=False)
+        ended = await parent_of_child(ended=True)
+        item = await repo.create(
+            session,
+            created_by=admin.id,
+            text_ru="Семьям на терапии: не забудьте кетоны.",
+            text_uz=None,
+            button_url=None,
+            button_label_ru=None,
+            button_label_uz=None,
+            target="on_therapy",
+            recipients={},
+        )
+        await session.flush()
+
+        def ids(body):
+            return {row["id"] for row in body["items"]}
+
+        seen_on = (await client.get(FAMILY_URL, headers=auth_headers(going_on))).json()
+        seen_ended = (await client.get(FAMILY_URL, headers=auth_headers(ended))).json()
+        assert str(item.id) in ids(seen_on)
+        assert str(item.id) not in ids(seen_ended)
+        assert seen_ended["unread"] == 0
+
+    async def test_a_banner_shown_by_mistake_comes_down(
+        self, client, session, admin, make_user, auth_headers, bot
+    ) -> None:
+        doctor = await make_user(UserRole.DOCTOR)
+        headers = auth_headers(admin)
+        shown = (await client.post(URL, json=_draft(audience="staff"), headers=headers)).json()
+        withdrawn = await client.post(f"{URL}/{shown['id']}/stop", headers=headers)
+        assert withdrawn.status_code == 200, withdrawn.text
+        assert withdrawn.json()["status"] == "stopped"
+        assert (await client.get(STAFF_URL, headers=auth_headers(doctor))).json() == {
+            "banner": None
+        }
+
+    async def test_a_scheduled_banner_does_not_wait_for_families(
+        self, client, session, admin, auth_headers, family, bot
+    ) -> None:
+        await _make_old(session)
+        await family()
+        headers = auth_headers(admin)
+        banner = (
+            await client.post(
+                URL, json=_draft(audience="staff", scheduled_for=_tomorrow_at(10)), headers=headers
+            )
+        ).json()
+        assert (await client.post(URL, json=_draft(), headers=headers)).status_code == 201
+        await _make_due(session, banner["id"])
+        started = await repo.start_due(session, datetime.now(UTC), TZ_NAME)
+        assert started is not None and str(started.id) == banner["id"]
+        assert started.status == "done"
+
+    async def test_blank_text_is_not_sent_to_the_model(
+        self, client, admin, auth_headers, translator
+    ) -> None:
+        response = await client.post(
+            TRANSLATE_URL, json={"text_ru": "   "}, headers=auth_headers(admin)
+        )
+        assert response.status_code == 422
+        assert response.json()["error"]["details"]["field"] == "text_ru"
+        assert translator["calls"] == []
+
+    async def test_a_lost_phone_is_flagged(self, client, admin, auth_headers, translator) -> None:
+        translator["answer"] = {"status": "ok", "text_uz": "Qo‘ng‘iroq qiling.", "ai_job_id": None}
+        response = await client.post(
+            TRANSLATE_URL, json={"text_ru": "Звоните 123-45-67."}, headers=auth_headers(admin)
+        )
+        assert response.json()["warnings"] == ["links_differ"]

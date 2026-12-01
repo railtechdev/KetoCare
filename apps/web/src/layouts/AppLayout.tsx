@@ -15,6 +15,7 @@ import { Suspense, lazy, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { AccountNotices } from "../features/auth/AccountNotices";
+import { StaffAnnouncement } from "../features/auth/StaffAnnouncement";
 import { type Role, navSectionsFor } from "../features/auth/roles";
 import { NAV } from "./navWidth";
 import { useSession } from "../features/auth/useSession";
@@ -165,6 +166,7 @@ export function AppLayout() {
                 предела поля слева и справа равны, а не одна пустота справа. */}
             <div className="mx-auto w-full max-w-shell">
               <AccountNotices userId={session.userId} />
+              {session.role !== "parent" && <StaffAnnouncement />}
               <Outlet />
             </div>
           </main>

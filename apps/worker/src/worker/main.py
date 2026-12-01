@@ -19,6 +19,7 @@ from arq.connections import RedisSettings
 from core.config import Settings
 from core.observability import init_sentry
 
+from .ai.announcement import translate_announcement
 from .ai.assistant import assistant_reply
 from .ai.budget_watch import watch_ai_budgets
 from .ai.content import content_draft
@@ -60,6 +61,7 @@ class WorkerSettingsARQ:
         doctor_summary,
         content_draft,
         parse_recipe_file,
+        translate_announcement,
         # Hundreds of chats at 20 a second plus Telegram's pauses: longer than
         # the default five minutes; a cut-off run is resumed by the cron.
         func(send_announcement, timeout=1800),

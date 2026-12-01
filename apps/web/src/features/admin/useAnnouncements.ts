@@ -8,6 +8,9 @@ export type AnnouncementAudience = components["schemas"]["Audience"];
 export type AnnouncementDraft = components["schemas"]["AnnouncementDraft"];
 export type AnnouncementCheck = components["schemas"]["AnnouncementCheck"];
 export type AnnouncementKind = AnnouncementAudience["kind"];
+export type AnnouncementTarget = AnnouncementAudience["audience"];
+export type TranslationDraft = components["schemas"]["TranslationDraft"];
+export type TranslationRequest = components["schemas"]["TranslationRequest"];
 
 const KEY = ["admin", "announcements"] as const;
 const AUDIENCE_KEY = ["admin", "announcements", "audience"] as const;
@@ -93,6 +96,20 @@ export function useStopAnnouncement() {
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: KEY });
+    },
+  });
+}
+
+/** Черновик узбекского текста от модели — в поле формы, правит человек. */
+export function useTranslateAnnouncement() {
+  return useMutation({
+    mutationFn: async (body: TranslationRequest) => {
+      const { data, error } = await api.POST(
+        "/api/v1/admin/announcements/translate",
+        { body },
+      );
+      if (error || !data) throw error ?? new Error("Empty translation");
+      return data;
     },
   });
 }

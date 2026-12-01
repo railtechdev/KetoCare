@@ -161,7 +161,12 @@ async def _send_pending(announcement_id: uuid.UUID, *, redis: Any, key: str) -> 
                 if announcement is None or announcement.status != "sending":
                     return delivered
                 if sent % RECHECK_EVERY == 0:
-                    await repo.skip_gone(session, announcement_id, rules.kind_of(announcement.kind))
+                    await repo.skip_gone(
+                        session,
+                        announcement_id,
+                        rules.kind_of(announcement.kind),
+                        rules.target_of(announcement.audience),
+                    )
                 delivery = await repo.claim_next(session, announcement_id)
                 if delivery is None:
                     if not await repo.has_pending(session, announcement_id):

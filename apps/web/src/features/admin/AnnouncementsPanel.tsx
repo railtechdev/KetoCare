@@ -17,7 +17,7 @@ import {
   formatOccurredAt,
   toDateTimeLocalInput,
 } from "@ketocare/ui";
-import { TriangleAlert } from "lucide-react";
+import { Languages, TriangleAlert } from "lucide-react";
 import { useId, useState } from "react";
 import { useForm } from "react-hook-form";
 import { useTranslation } from "react-i18next";
@@ -42,6 +42,9 @@ import {
   type AnnouncementCheck,
   type AnnouncementDraft,
   type AnnouncementKind,
+  type AnnouncementTarget,
+  type TranslationDraft,
+  useTranslateAnnouncement,
 } from "./useAnnouncements";
 
 /** Те же пределы, что у сервера (`core.announcements`). */
@@ -201,7 +204,20 @@ function AnnouncementItem({ item }: { item: Announcement }) {
         <Badge variant={STATUS_BADGE[item.status]}>
           {t(`announcements.status.${item.status}`)}
         </Badge>
-        <Badge variant="outline">{t(`announcements.kind.${item.kind}`)}</Badge>
+        {item.audience === "staff" ? (
+          <Badge variant="outline">
+            {t("announcements.target.staffBadge")}
+          </Badge>
+        ) : (
+          <Badge variant="outline">
+            {t(`announcements.kind.${item.kind}`)}
+          </Badge>
+        )}
+        {item.audience === "on_therapy" && (
+          <Badge variant="outline">
+            {t("announcements.target.on_therapy")}
+          </Badge>
+        )}
       </div>
       {item.status === "scheduled" && scheduledFor && (
         <p className="m-0 text-sm">
@@ -240,11 +256,13 @@ function AnnouncementItem({ item }: { item: Announcement }) {
       )}
       {item.status === "stopped" && (
         <p className="m-0 text-sm text-muted-foreground">
-          {item.stop_reason === "admin"
-            ? t("announcements.history.stoppedByAdmin")
-            : t("announcements.history.stoppedByTelegram", {
-                reason: item.stop_reason ?? "",
-              })}
+          {item.audience === "staff"
+            ? t("announcements.history.withdrawn")
+            : item.stop_reason === "admin"
+              ? t("announcements.history.stoppedByAdmin")
+              : t("announcements.history.stoppedByTelegram", {
+                  reason: item.stop_reason ?? "",
+                })}
         </p>
       )}
       {item.status === "sending" && (
@@ -263,6 +281,23 @@ function AnnouncementItem({ item }: { item: Announcement }) {
             description={t("announcements.stop.description")}
             confirmLabel={t("announcements.stop.action")}
             cancelLabel={t("common:actions.cancel")}
+            destructive
+            onConfirm={() => stop.mutate(item.id)}
+          />
+        </div>
+      )}
+      {item.audience === "staff" && item.status === "done" && (
+        <div>
+          <Button variant="outline" onClick={() => setConfirmingStop(true)}>
+            {t("announcements.withdraw.action")}
+          </Button>
+          <ConfirmDialog
+            open={confirmingStop}
+            onOpenChange={setConfirmingStop}
+            title={t("announcements.withdraw.title")}
+            description={t("announcements.withdraw.description")}
+            confirmLabel={t("announcements.withdraw.action")}
+            cancelLabel={t("common:actions.close")}
             destructive
             onConfirm={() => stop.mutate(item.id)}
           />
@@ -337,6 +372,7 @@ function formSchema(uzRequired: boolean) {
   return z
     .object({
       kind: z.enum(["important", "news"]),
+      audience: z.enum(["families", "on_therapy", "staff"]),
       when: z.enum(["now", "later"]),
       scheduled_at: z.string(),
       text_ru: z.string().trim().min(1).max(TEXT_MAX),
@@ -360,7 +396,9 @@ function formSchema(uzRequired: boolean) {
           });
         }
       }
-      if (uzRequired && !values.text_uz) {
+      // Плашка персонала — по-русски: кабинет русский.
+      const staff = values.audience === "staff";
+      if (uzRequired && !staff && !values.text_uz) {
         ctx.addIssue({
           code: "custom",
           path: ["text_uz"],
@@ -382,7 +420,7 @@ function formSchema(uzRequired: boolean) {
           message: "required",
         });
       }
-      if (values.text_uz && !values.button_label_uz) {
+      if (!staff && values.text_uz && !values.button_label_uz) {
         ctx.addIssue({
           code: "custom",
           path: ["button_label_uz"],
@@ -395,19 +433,47 @@ type FormValues = z.infer<ReturnType<typeof formSchema>>;
 
 function toDraft(values: FormValues): AnnouncementDraft {
   const url = values.button_url || null;
+  const staff = values.audience === "staff";
   return {
     text_ru: values.text_ru,
-    text_uz: values.text_uz || null,
+    text_uz: staff ? null : values.text_uz || null,
     button_url: url,
     button_label_ru: url ? values.button_label_ru || null : null,
-    button_label_uz: url ? values.button_label_uz || null : null,
-    kind: values.kind,
+    button_label_uz: url && !staff ? values.button_label_uz || null : null,
+    kind: staff ? "important" : values.kind,
+    audience: values.audience,
     scheduled_for:
       values.when === "later"
         ? new Date(values.scheduled_at).toISOString()
         : null,
   };
 }
+
+type ConfirmMode = "now" | "scheduled" | "staff";
+
+/** Плашка персоналу «сейчас» — не рассылка: другие слова подтверждения. */
+function confirmMode(draft: AnnouncementDraft): ConfirmMode {
+  if (draft.scheduled_for) return "scheduled";
+  return draft.audience === "staff" ? "staff" : "now";
+}
+
+const CONFIRM_TEXTS = {
+  now: {
+    title: "announcements.confirm.title",
+    description: "announcements.confirm.description",
+    confirm: "announcements.confirm.send",
+  },
+  scheduled: {
+    title: "announcements.confirm.titleScheduled",
+    description: "announcements.confirm.descriptionScheduled",
+    confirm: "announcements.confirm.schedule",
+  },
+  staff: {
+    title: "announcements.confirm.titleStaff",
+    description: "announcements.confirm.descriptionStaff",
+    confirm: "announcements.confirm.show",
+  },
+} as const;
 
 /** Завтра в 10:00 — разумное начальное время отложенной отправки. */
 function tomorrowMorning(): string {
@@ -439,11 +505,13 @@ function AnnouncementForm({
     handleSubmit,
     watch,
     setValue,
+    getValues,
     formState: { errors, submitCount },
   } = useForm<FormValues>({
     resolver: zodResolver(formSchema(audience.uz > 0)),
     defaultValues: {
       kind: "important",
+      audience: "families",
       when: "now",
       scheduled_at: tomorrowMorning(),
       text_ru: "",
@@ -457,7 +525,33 @@ function AnnouncementForm({
   });
   const withButton = Boolean(watch("button_url")?.trim());
   const kind = watch("kind");
+  const target = watch("audience");
+  const staff = target === "staff";
   const when = watch("when");
+  const translate = useTranslateAnnouncement();
+  const [translated, setTranslated] = useState<TranslationDraft | null>(null);
+  const draftUzbek = () => {
+    const textRu = getValues("text_ru").trim();
+    if (!textRu) return;
+    const labelRu = getValues("button_label_ru").trim();
+    translate.mutate(
+      {
+        text_ru: textRu,
+        button_label_ru: withButton && labelRu ? labelRu : null,
+      },
+      {
+        onSuccess: (draft) => {
+          setValue("text_uz", draft.text_uz, { shouldDirty: true });
+          if (draft.button_label_uz) {
+            setValue("button_label_uz", draft.button_label_uz, {
+              shouldDirty: true,
+            });
+          }
+          setTranslated(draft);
+        },
+      },
+    );
+  };
   const warnings = checked?.result.warnings ?? [];
 
   const errorText = {
@@ -504,25 +598,51 @@ function AnnouncementForm({
       <Section title={t("announcements.form.kindTitle")}>
         <div className="flex flex-col gap-1">
           <span className="text-sm font-medium">
-            {t("announcements.kind.label")}
+            {t("announcements.target.label")}
           </span>
-          <SegmentedControl<AnnouncementKind>
-            label={t("announcements.kind.label")}
-            value={kind}
-            onChange={(value) => setValue("kind", value)}
+          <SegmentedControl<AnnouncementTarget>
+            label={t("announcements.target.label")}
+            value={target}
+            onChange={(value) => setValue("audience", value)}
             items={[
-              { value: "important", label: t("announcements.kind.important") },
-              { value: "news", label: t("announcements.kind.news") },
+              { value: "families", label: t("announcements.target.families") },
+              {
+                value: "on_therapy",
+                label: t("announcements.target.on_therapy"),
+              },
+              { value: "staff", label: t("announcements.target.staff") },
             ]}
           />
           <p className="m-0 text-sm text-muted-foreground">
-            {t(
-              kind === "news"
-                ? "announcements.kind.newsHint"
-                : "announcements.kind.importantHint",
-            )}
+            {t(`announcements.target.${target}Hint`)}
           </p>
         </div>
+        {!staff && (
+          <div className="flex flex-col gap-1">
+            <span className="text-sm font-medium">
+              {t("announcements.kind.label")}
+            </span>
+            <SegmentedControl<AnnouncementKind>
+              label={t("announcements.kind.label")}
+              value={kind}
+              onChange={(value) => setValue("kind", value)}
+              items={[
+                {
+                  value: "important",
+                  label: t("announcements.kind.important"),
+                },
+                { value: "news", label: t("announcements.kind.news") },
+              ]}
+            />
+            <p className="m-0 text-sm text-muted-foreground">
+              {t(
+                kind === "news"
+                  ? "announcements.kind.newsHint"
+                  : "announcements.kind.importantHint",
+              )}
+            </p>
+          </div>
+        )}
         <div className="flex flex-col gap-1">
           <span className="text-sm font-medium">
             {t("announcements.when.label")}
@@ -558,19 +678,60 @@ function AnnouncementForm({
           error={errorText.text_ru}
           {...register("text_ru")}
         />
-        <TextAreaField
-          id={`${ids}-uz`}
-          rows={6}
-          label={t("announcements.form.textUz")}
-          hint={
-            audience.uz > 0
-              ? t("announcements.form.textUzRequired", { count: audience.uz })
-              : t("announcements.form.textUzOptional")
-          }
-          optional={audience.uz === 0}
-          error={errorText.text_uz}
-          {...register("text_uz")}
-        />
+        {!staff && (
+          <>
+            <div>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={translate.isPending}
+                onClick={draftUzbek}
+              >
+                <Languages aria-hidden="true" className="size-4" />
+                {translate.isPending
+                  ? t("announcements.translate.pending")
+                  : t("announcements.translate.action")}
+              </Button>
+            </div>
+            {translate.isError && (
+              <FormError>
+                {errorMessageOf(translate.error) ??
+                  t("common:errors.unexpected")}
+              </FormError>
+            )}
+            {translated && (
+              <Alert role="status">
+                <Languages aria-hidden="true" />
+                <AlertTitle>
+                  {t("announcements.translate.doneTitle")}
+                </AlertTitle>
+                <AlertDescription>
+                  <p className="m-0">{t("announcements.translate.done")}</p>
+                  {translated.warnings.map((warning) => (
+                    <p key={warning} className="m-0 font-medium">
+                      {t(`announcements.translate.warnings.${warning}`)}
+                    </p>
+                  ))}
+                </AlertDescription>
+              </Alert>
+            )}
+            <TextAreaField
+              id={`${ids}-uz`}
+              rows={6}
+              label={t("announcements.form.textUz")}
+              hint={
+                audience.uz > 0
+                  ? t("announcements.form.textUzRequired", {
+                      count: audience.uz,
+                    })
+                  : t("announcements.form.textUzOptional")
+              }
+              optional={audience.uz === 0}
+              error={errorText.text_uz}
+              {...register("text_uz")}
+            />
+          </>
+        )}
       </Section>
 
       <Section title={t("announcements.form.buttonTitle")}>
@@ -594,13 +755,15 @@ function AnnouncementForm({
               error={errorText.button_label_ru}
               {...register("button_label_ru")}
             />
-            <Field
-              id={`${ids}-label-uz`}
-              label={t("announcements.form.labelUz")}
-              maxLength={LABEL_MAX}
-              error={errorText.button_label_uz}
-              {...register("button_label_uz")}
-            />
+            {!staff && (
+              <Field
+                id={`${ids}-label-uz`}
+                label={t("announcements.form.labelUz")}
+                maxLength={LABEL_MAX}
+                error={errorText.button_label_uz}
+                {...register("button_label_uz")}
+              />
+            )}
           </>
         )}
       </Section>
@@ -647,15 +810,9 @@ function AnnouncementForm({
         <ConfirmDialog
           open={confirming}
           onOpenChange={setConfirming}
-          title={t(
-            checked.draft.scheduled_for
-              ? "announcements.confirm.titleScheduled"
-              : "announcements.confirm.title",
-          )}
+          title={t(CONFIRM_TEXTS[confirmMode(checked.draft)].title)}
           description={t(
-            checked.draft.scheduled_for
-              ? "announcements.confirm.descriptionScheduled"
-              : "announcements.confirm.description",
+            CONFIRM_TEXTS[confirmMode(checked.draft)].description,
             {
               total: checked.result.audience.total,
               ru: checked.result.audience.ru,
@@ -665,11 +822,7 @@ function AnnouncementForm({
                 : "",
             },
           )}
-          confirmLabel={t(
-            checked.draft.scheduled_for
-              ? "announcements.confirm.schedule"
-              : "announcements.confirm.send",
-          )}
+          confirmLabel={t(CONFIRM_TEXTS[confirmMode(checked.draft)].confirm)}
           cancelLabel={t("common:actions.cancel")}
           onConfirm={() =>
             send.mutate(

@@ -24,6 +24,13 @@ LABEL_MAX: Final = 40
 Kind = Literal["important", "news"]
 KINDS: Final[tuple[Kind, ...]] = ("important", "news")
 
+#: Who an announcement is for. `staff` reads it as a banner in the cabinet:
+#: doctors and dietitians have no Telegram in the system.
+Target = Literal["families", "on_therapy", "staff"]
+TARGETS: Final[tuple[Target, ...]] = ("families", "on_therapy", "staff")
+#: How long a staff banner stays up unless closed earlier.
+STAFF_BANNER_DAYS: Final = 14
+
 #: Above every announcement: the family must tell the clinic's word from the
 #: bot's own messages (reminders, receipts) at a glance — and news from what
 #: must not be missed.
@@ -118,6 +125,14 @@ def render(text: str, language: Language, kind: Kind = "important") -> str:
 
 def kind_of(value: str) -> Kind:
     return "news" if value == "news" else "important"
+
+
+def target_of(value: str) -> Target:
+    if value == "on_therapy":
+        return "on_therapy"
+    if value == "staff":
+        return "staff"
+    return "families"
 
 
 def schedule_hours_allow(moment_local: datetime) -> bool:
@@ -221,3 +236,53 @@ def foreign_links(text: str, settings: Settings) -> list[str]:
         if not mention_allowed(match.group(1)):
             found.append(match.group(0))
     return found
+
+
+#: Contacts a model must not see and a translation must not change.
+_TEXT_EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+#: Seven digits and up with separators: a city number "123-45-67" too.
+_TEXT_PHONE = re.compile(r"(?<!\d)\+?\d[\d\s()-]{5,}\d(?!\d)")
+_MARK = re.compile(r"⟦(\d+)⟧")
+
+
+def protect_marks(text: str) -> tuple[str, dict[str, str]]:
+    """Replace every address, `@name`, e-mail and phone with `⟦n⟧`.
+
+    The model translating an announcement gets the placeholders, never the
+    contacts (section 10.2 of the TZ), and the translation gets back exactly
+    the addresses of the Russian text: a link cannot be "translated" away.
+    """
+
+    # A literal bracket of ours in the source would be read back as a mark.
+    text = text.replace("⟦", "[").replace("⟧", "]")
+    marks: dict[str, str] = {}
+
+    def keep(match: re.Match[str]) -> str:
+        value = match.group(0)
+        tail = ""
+        while value and value[-1] in ".,;:!?)»\"'":
+            tail = value[-1] + tail
+            value = value[:-1]
+        key = f"⟦{len(marks) + 1}⟧"
+        marks[key] = value
+        return key + tail
+
+    for pattern in (_TEXT_EMAIL, _TEXT_URL, _TEXT_DOMAIN, _TEXT_MENTION, _TEXT_PHONE):
+        text = pattern.sub(keep, text)
+    return text, marks
+
+
+def restore_marks(text: str, marks: dict[str, str]) -> str:
+    """Put the protected values back; an unknown placeholder is dropped."""
+
+    return _MARK.sub(lambda match: marks.get(match.group(0), ""), text)
+
+
+def contact_marks(text: str) -> frozenset[str]:
+    """Every address, `@name`, e-mail and phone in the text, as protected.
+
+    A translation must carry the same set: a link lost in the Uzbek text sends
+    those families nowhere, one added sends them where the Russian never did.
+    """
+
+    return frozenset(value.lower() for value in protect_marks(text)[1].values())
