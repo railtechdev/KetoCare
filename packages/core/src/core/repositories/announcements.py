@@ -9,12 +9,25 @@ from datetime import UTC, datetime, timedelta
 from typing import Final
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import exists, func, or_, select, text, update
+from sqlalchemy import and_, exists, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.elements import ColumnElement
 
-from ..announcements import INTERVAL, LOCK_KEY, SCHEDULE_LATE_MAX, Kind, schedule_hours_allow
+from ..announcements import (
+    INTERVAL,
+    LOCK_KEY,
+    SCHEDULE_LATE_MAX,
+    STAFF_BANNER_DAYS,
+    Kind,
+    Target,
+    kind_of,
+    schedule_hours_allow,
+    target_of,
+)
 from ..languages import Language, effective
-from ..models import Announcement, AnnouncementDelivery, TelegramAccount, User
+from ..models import Announcement, AnnouncementDelivery, ParentPatient, TelegramAccount, User
+from ..models.enums import UserRole
+from . import therapy as therapy_repo
 
 DELIVERY_STATUSES = ("pending", "delivered", "blocked", "failed", "skipped")
 
@@ -32,15 +45,21 @@ class Counts:
         return self.pending + self.delivered + self.blocked + self.failed + self.skipped
 
 
-async def audience(session: AsyncSession, kind: Kind = "important") -> dict[int, Language]:
+async def audience(
+    session: AsyncSession, kind: Kind = "important", target: Target = "families"
+) -> dict[int, Language]:
     """Every live family chat and the language to write to it in.
 
     A chat that keeps two children is one recipient: one message per chat.
     A chat shared by two adults takes the language of the first one linked,
     as every other worker message does (`chat_languages`). Revoked links and
     switched-off accounts receive nothing; news skips the adults who turned
-    news off.
+    news off. `on_therapy` keeps the chats of children whose therapy has not
+    ended — the same condition the reminders use; `staff` has no chats.
     """
+
+    if target == "staff":
+        return {}
 
     query = (
         select(TelegramAccount.chat_id, User.language)
@@ -50,6 +69,8 @@ async def audience(session: AsyncSession, kind: Kind = "important") -> dict[int,
     )
     if kind == "news":
         query = query.where(User.news_opt_out.is_(False))
+    if target == "on_therapy":
+        query = query.where(~therapy_repo.therapy_ended(TelegramAccount.patient_id))
     chats: dict[int, Language] = {}
     for chat_id, language in await session.execute(query):
         chats.setdefault(chat_id, effective(language))
@@ -72,6 +93,7 @@ async def create(
     button_label_ru: str | None,
     button_label_uz: str | None,
     kind: Kind = "important",
+    target: Target = "families",
     scheduled_for: datetime | None = None,
     recipients: dict[int, Language] | None = None,
 ) -> Announcement:
@@ -85,6 +107,7 @@ async def create(
         button_label_ru=button_label_ru,
         button_label_uz=button_label_uz,
         kind=kind,
+        audience=target,
         scheduled_for=scheduled_for,
         status="scheduled" if scheduled_for is not None else "sending",
     )
@@ -133,23 +156,29 @@ async def start_due(session: AsyncSession, now: datetime, tz: str) -> Announceme
     )
     if not schedule_hours_allow(now.astimezone(ZoneInfo(tz))):
         return None
-    if await sending(session):
-        return None
-    last = await latest(session)
-    if last is not None and last.started_at is not None and last.started_at + INTERVAL > now:
-        return None
-    rows = await session.scalars(
+    due = (
         select(Announcement)
         .where(Announcement.status == "scheduled", Announcement.scheduled_for <= now)
         .order_by(Announcement.scheduled_for, Announcement.created_at)
         .limit(1)
         .with_for_update()
     )
-    announcement = rows.first()
+    # A staff banner reaches no chat: it waits for no family announcement.
+    announcement = (await session.scalars(due.where(Announcement.audience == "staff"))).first()
+    if announcement is None:
+        if await sending(session):
+            return None
+        last = await latest(session)
+        if last is not None and last.started_at is not None and last.started_at + INTERVAL > now:
+            return None
+        announcement = (await session.scalars(due.where(Announcement.audience != "staff"))).first()
     if announcement is None:
         return None
-    kind: Kind = "news" if announcement.kind == "news" else "important"
-    await start(session, announcement, await audience(session, kind))
+    await start(
+        session,
+        announcement,
+        await audience(session, kind_of(announcement.kind), target_of(announcement.audience)),
+    )
     return announcement
 
 
@@ -211,11 +240,14 @@ async def counts(
 
 
 async def latest(session: AsyncSession) -> Announcement | None:
-    """The announcement that began sending last."""
+    """The family announcement that began sending last.
+
+    A staff banner reaches no chat and does not count against `INTERVAL`.
+    """
 
     rows = await session.scalars(
         select(Announcement)
-        .where(Announcement.started_at.is_not(None))
+        .where(Announcement.started_at.is_not(None), Announcement.audience != "staff")
         .order_by(Announcement.started_at.desc())
         .limit(1)
     )
@@ -232,7 +264,10 @@ async def sending(session: AsyncSession) -> Sequence[Announcement]:
 
 
 async def skip_gone(
-    session: AsyncSession, announcement_id: uuid.UUID, kind: Kind = "important"
+    session: AsyncSession,
+    announcement_id: uuid.UUID,
+    kind: Kind = "important",
+    target: Target = "families",
 ) -> int:
     """Pending chats that are no longer a live family chat get nothing.
 
@@ -252,6 +287,8 @@ async def skip_gone(
     )
     if kind == "news":
         live = live.where(User.news_opt_out.is_(False))
+    if target == "on_therapy":
+        live = live.where(~therapy_repo.therapy_ended(TelegramAccount.patient_id))
     result = await session.execute(
         update(AnnouncementDelivery)
         .where(
@@ -358,7 +395,29 @@ FAMILY_LIST_MAX: Final = 30
 FAMILY_STATUSES: Final = ("sending", "done")
 
 
-async def for_family(session: AsyncSession, now: datetime) -> Sequence[Announcement]:
+def _meant_for(user: User) -> ColumnElement[bool]:
+    """Announcements this adult is in the audience of.
+
+    Staff banners never; `on_therapy` only while the adult has a child whose
+    therapy goes on — a family whose therapy ended (sometimes for a grave
+    reason) must not find "for families on therapy" in its list.
+    """
+
+    on_therapy = (
+        select(ParentPatient.id)
+        .where(
+            ParentPatient.parent_id == user.id,
+            ~therapy_repo.therapy_ended(ParentPatient.patient_id),
+        )
+        .exists()
+    )
+    return and_(
+        Announcement.audience != "staff",
+        or_(Announcement.audience != "on_therapy", on_therapy),
+    )
+
+
+async def for_family(session: AsyncSession, user: User, now: datetime) -> Sequence[Announcement]:
     """What the Mini App lists: announcements that went out, newest first.
 
     Stopped and cancelled ones are not there: the administrator called them
@@ -371,6 +430,7 @@ async def for_family(session: AsyncSession, now: datetime) -> Sequence[Announcem
         select(Announcement)
         .where(
             Announcement.status.in_(FAMILY_STATUSES),
+            _meant_for(user),
             Announcement.started_at >= now - FAMILY_HISTORY,
         )
         .order_by(Announcement.started_at.desc(), Announcement.id.desc())
@@ -394,6 +454,7 @@ async def unread_for(session: AsyncSession, user: User, now: datetime) -> int:
     since = max(since, now - FAMILY_HISTORY)
     query = select(func.count()).where(
         Announcement.status.in_(FAMILY_STATUSES),
+        _meant_for(user),
         Announcement.started_at > since,
     )
     if user.news_opt_out:
@@ -410,3 +471,58 @@ async def mark_seen(session: AsyncSession, user: User, now: datetime) -> None:
         )
         .values(announcements_seen_at=now)
     )
+
+
+STAFF_ROLES: Final = (UserRole.DOCTOR, UserRole.DIETITIAN, UserRole.ADMIN)
+
+
+async def staff_count(session: AsyncSession) -> int:
+    """How many people see a staff banner: active doctors, dietitians, administrators."""
+
+    return int(
+        await session.scalar(
+            select(func.count())
+            .select_from(User)
+            .where(User.role.in_(STAFF_ROLES), User.is_active.is_(True))
+        )
+        or 0
+    )
+
+
+async def staff_banner(session: AsyncSession, user: User, now: datetime) -> Announcement | None:
+    """The newest staff announcement this person has not closed, if still fresh.
+
+    Closing it (`mark_seen`) closes every older one too: a banner is "what is
+    new since you last looked", not an inbox.
+    """
+
+    since = now - timedelta(days=STAFF_BANNER_DAYS)
+    if user.announcements_seen_at is not None and user.announcements_seen_at > since:
+        since = user.announcements_seen_at
+    rows = await session.scalars(
+        select(Announcement)
+        .where(
+            Announcement.audience == "staff",
+            Announcement.status == "done",
+            Announcement.started_at > since,
+        )
+        .order_by(Announcement.started_at.desc())
+        .limit(1)
+    )
+    return rows.first()
+
+
+async def withdraw(session: AsyncSession, announcement_id: uuid.UUID) -> bool:
+    """Take down a staff banner already shown. False — not a shown banner."""
+
+    await lock(session)
+    result = await session.execute(
+        update(Announcement)
+        .where(
+            Announcement.id == announcement_id,
+            Announcement.audience == "staff",
+            Announcement.status == "done",
+        )
+        .values(status="stopped", stop_reason="admin", finished_at=datetime.now(UTC))
+    )
+    return bool(getattr(result, "rowcount", 0))

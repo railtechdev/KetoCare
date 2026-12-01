@@ -10,7 +10,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, Query, Request, status
 
-from core.announcements import Kind
+from core.announcements import Kind, Target
 from core.config import get_settings
 from core.models.enums import UserRole
 
@@ -24,6 +24,8 @@ from ..schemas_announcements import (
     AnnouncementPage,
     AnnouncementView,
     Audience,
+    TranslationDraft,
+    TranslationRequest,
 )
 from ..services import announcements as service
 
@@ -46,8 +48,10 @@ async def list_announcements(
 
 
 @router.get("/audience", response_model=Audience, summary="Кому уйдёт объявление")
-async def read_audience(session: SessionDep, kind: Kind = "important") -> Audience:
-    return await service.audience(session, get_settings(), kind)
+async def read_audience(
+    session: SessionDep, kind: Kind = "important", audience: Target = "families"
+) -> Audience:
+    return await service.audience(session, get_settings(), kind, audience)
 
 
 @router.post("/check", response_model=AnnouncementCheck, summary="Проверить объявление")
@@ -91,3 +95,20 @@ async def stop_announcement(
     )
     (view,) = await service.views(session, [announcement])
     return view
+
+
+TRANSLATE_RATE_LIMIT = "10/minute"
+
+
+@router.post(
+    "/translate",
+    response_model=TranslationDraft,
+    summary="Черновик текста объявления на узбекском",
+)
+@limiter.limit(TRANSLATE_RATE_LIMIT)
+async def translate_announcement(
+    request: Request, body: TranslationRequest, user: CurrentUserDep, session: SessionDep
+) -> TranslationDraft:
+    """A model's draft for the Uzbek field; nothing is stored or sent."""
+
+    return await service.translate(session, get_settings(), actor=user, body=body)

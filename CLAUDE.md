@@ -292,7 +292,10 @@ App не доходил до `index.html` из-за правила наслед�
 администратор видит только числа. Правила — `core.announcements`. Этап 2 (01.12.2026): вид
 `important`/`news` (новости семья отключает в Mini App, `users.news_opt_out`), отложенная отправка
 (`scheduled` → `repo.start_due` раз в минуту, получатели — в момент старта, интервал — от
-`started_at`), «Сообщения клиники» в Mini App (`/users/me/announcements`, колокольчик в шапке).
+`started_at`), «Сообщения клиники» в Mini App (`/users/me/announcements`, колокольчик в шапке). Этап 3:
+`audience` families/on_therapy/staff (персоналу — плашка в кабинете, `/users/me/staff-announcement`),
+черновик узбекского от ИИ (`/admin/announcements/translate`, `announcement_translation`; ссылки и
+контакты заменяются метками `⟦n⟧` до модели — `core.announcements.protect_marks`).
 
 **Ключ, модели, бюджеты и пределы ИИ задаёт администратор** ([ADR-0080](docs/adr/0080-ai-settings-in-the-admin-area.md),
 14.11.2026): раздел «Модели и расход», таблица `app_settings` с реестром в

@@ -12,7 +12,7 @@ from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
-from core.announcements import LABEL_MAX, TEXT_MAX, Kind
+from core.announcements import LABEL_MAX, TEXT_MAX, Kind, Target
 
 AnnouncementStatus = Literal["scheduled", "sending", "done", "stopped", "cancelled"]
 
@@ -27,6 +27,9 @@ class AnnouncementDraft(BaseModel):
     button_label_uz: str | None = Field(default=None, max_length=LABEL_MAX)
     #: `important` — every family; `news` — not those who turned news off.
     kind: Kind = "important"
+    #: `families`, `on_therapy` (therapy not ended) or `staff` (a banner in
+    #: the cabinet, always `important`).
+    audience: Target = "families"
     #: Send later, at this moment; `None` — now.
     scheduled_for: AwareDatetime | None = None
 
@@ -40,6 +43,8 @@ class Audience(BaseModel):
     """How many family chats an announcement reaches now, by language."""
 
     kind: Kind
+    audience: Target
+    #: Family chats, or for `staff` the people who will see the banner.
     total: int
     ru: int
     uz: int
@@ -86,6 +91,7 @@ class AnnouncementView(BaseModel):
     button_label_ru: str | None
     button_label_uz: str | None
     kind: Kind
+    audience: Target
     status: AnnouncementStatus
     #: Scheduled for this moment; `None` — sent when written.
     scheduled_for: datetime | None
@@ -126,3 +132,39 @@ class NotificationSettings(BaseModel):
 
     #: Clinic news in Telegram. Important messages come regardless.
     news: bool
+
+
+class StaffBanner(BaseModel):
+    """The newest staff announcement the person has not closed."""
+
+    id: uuid.UUID
+    text: str
+    button_url: str | None
+    button_label: str | None
+    sent_at: datetime
+    author_name: str | None
+
+
+class StaffBannerState(BaseModel):
+    banner: StaffBanner | None
+
+
+class TranslationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text_ru: str = Field(min_length=1, max_length=TEXT_MAX)
+    button_label_ru: str | None = Field(default=None, max_length=LABEL_MAX)
+
+
+TranslationWarning = Literal["links_differ", "too_long"]
+
+
+class TranslationDraft(BaseModel):
+    """A draft for a human to read and correct; nothing is stored."""
+
+    text_uz: str
+    button_label_uz: str | None
+    #: `links_differ` — the draft lost or added a link or a @name;
+    #: `too_long` — longer than the limit, cut.
+    warnings: list[TranslationWarning]
+    ai_job_id: uuid.UUID | None

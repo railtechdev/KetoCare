@@ -9,7 +9,8 @@ the only repeat possible.
 
 An announcement is `important` (every family) or `news` (a family may turn
 news off), and may be scheduled for later: its recipients are taken when it
-starts, not when it is written (stage 2).
+starts, not when it is written (stage 2). Stage 3 adds the audience: all
+families, families on therapy, or staff — a banner in the cabinet.
 
 No child and no person is stored with a delivery — only the chat and its
 language. The administrator reads counts, never the chats.
@@ -45,6 +46,13 @@ class Announcement(Base, UUIDPkMixin, CreatedAtMixin):
         ),
         CheckConstraint("kind IN ('important', 'news')", name="announcements_kind_known"),
         CheckConstraint(
+            "audience IN ('families', 'on_therapy', 'staff')",
+            name="announcements_audience_known",
+        ),
+        CheckConstraint(
+            "audience <> 'staff' OR kind = 'important'", name="announcements_staff_is_important"
+        ),
+        CheckConstraint(
             "status <> 'scheduled' OR scheduled_for IS NOT NULL",
             name="announcements_scheduled_has_time",
         ),
@@ -65,6 +73,12 @@ class Announcement(Base, UUIDPkMixin, CreatedAtMixin):
     button_url: Mapped[str | None] = mapped_column(String(512))
     button_label_ru: Mapped[str | None] = mapped_column(String(64))
     button_label_uz: Mapped[str | None] = mapped_column(String(64))
+    #: Who reads it: `families` — every family chat; `on_therapy` — chats of
+    #: children whose therapy has not ended; `staff` — doctors, dietitians and
+    #: administrators, as a banner in the cabinet (no Telegram).
+    audience: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="families", server_default="families"
+    )
     #: `important` goes to every family chat; `news` skips the adults who
     #: turned news off (`users.news_opt_out`).
     kind: Mapped[str] = mapped_column(

@@ -83,6 +83,8 @@ class AiJobKind(enum.StrEnum):
     CONTENT_DRAFT = "content_draft"
     # Reading a dietitian's recipe file into a draft for review (ADR-0079).
     RECIPE_IMPORT = "recipe_import"
+    # A draft of the Uzbek text of an announcement for a human to edit (ADR-0097).
+    ANNOUNCEMENT_TRANSLATION = "announcement_translation"
 
 
 class AiJobStatus(enum.StrEnum):

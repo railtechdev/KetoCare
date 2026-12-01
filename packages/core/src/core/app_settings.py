@@ -76,6 +76,7 @@ AI_TASKS: dict[AiJobKind, AiTask] = {
     AiJobKind.DOCTOR_SUMMARY: AiTask(AiGroup.SPECIALISTS, "smart", per_person=True),
     AiJobKind.CONTENT_DRAFT: AiTask(AiGroup.TECHNICAL, "smart", per_person=True),
     AiJobKind.RECIPE_IMPORT: AiTask(AiGroup.TECHNICAL, "smart", per_person=False),
+    AiJobKind.ANNOUNCEMENT_TRANSLATION: AiTask(AiGroup.TECHNICAL, "smart", per_person=True),
 }
 
 
