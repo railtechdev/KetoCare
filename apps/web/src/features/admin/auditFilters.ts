@@ -156,6 +156,9 @@ export const AUDIT_ACTIONS = [
   // Объявление семьям в Telegram (ADR-0097): в записи текст и число получателей.
   "announcement_sent",
   "announcement_stopped",
+  // Запланировано на потом и отменено до своего времени (этап 2).
+  "announcement_scheduled",
+  "announcement_cancelled",
   // Подключения к поставщикам и каталог моделей (ADR-0082).
   "ai_provider_added",
   "ai_provider_removed",
@@ -186,6 +189,8 @@ export const AUDIT_ACTIONS = [
   // Правка своего профиля и языка (находка Н14).
   "profile_updated",
   "language_changed",
+  // Семья включила или отключила новости клиники в Mini App (ADR-0097).
+  "notifications_changed",
 ] as const;
 
 export function isRangeInvalid(filters: AuditFilters): boolean {

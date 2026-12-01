@@ -10,6 +10,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, Query, Request, status
 
+from core.announcements import Kind
 from core.config import get_settings
 from core.models.enums import UserRole
 
@@ -45,8 +46,8 @@ async def list_announcements(
 
 
 @router.get("/audience", response_model=Audience, summary="Кому уйдёт объявление")
-async def read_audience(session: SessionDep) -> Audience:
-    return await service.audience(session, get_settings())
+async def read_audience(session: SessionDep, kind: Kind = "important") -> Audience:
+    return await service.audience(session, get_settings(), kind)
 
 
 @router.post("/check", response_model=AnnouncementCheck, summary="Проверить объявление")
@@ -78,7 +79,7 @@ async def send_announcement(
 @router.post(
     "/{announcement_id}/stop",
     response_model=AnnouncementView,
-    summary="Остановить отправку объявления",
+    summary="Остановить отправку или отменить запланированное объявление",
 )
 async def stop_announcement(
     request: Request, announcement_id: uuid.UUID, user: CurrentUserDep, session: SessionDep

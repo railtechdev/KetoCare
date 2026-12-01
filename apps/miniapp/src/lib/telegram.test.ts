@@ -173,6 +173,31 @@ describe("кнопка «Назад», закрытие и ссылки Telegram
     );
     open.mockRestore();
   });
+
+  it("ссылка сообщения клиники: t.me — внутри Telegram, telegram.me — тоже", async () => {
+    const { app } = fakeApp();
+    const inTelegram = vi.fn();
+    (app as { openTelegramLink?: (url: string) => void }).openTelegramLink =
+      inTelegram;
+    const module = await import("./telegram");
+
+    module.openMessageLink("https://telegram.me/ketocare_new_bot?start=x");
+    expect(inTelegram).toHaveBeenCalledWith(
+      "https://t.me/ketocare_new_bot?start=x",
+    );
+    module.openMessageLink("https://app.ketocare.example/help");
+    expect(app.openLink).toHaveBeenCalledWith(
+      "https://app.ketocare.example/help",
+    );
+
+    inTelegram.mockImplementation(() => {
+      throw new Error("WebAppTgUrlInvalid");
+    });
+    module.openMessageLink("https://t.me/ketocare_new_bot");
+    expect(app.openLink).toHaveBeenLastCalledWith(
+      "https://t.me/ketocare_new_bot",
+    );
+  });
 });
 
 describe("возможности новее Bot API 6.0 (ADR-0075)", () => {

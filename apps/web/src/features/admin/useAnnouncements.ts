@@ -7,6 +7,7 @@ export type Announcement = components["schemas"]["AnnouncementView"];
 export type AnnouncementAudience = components["schemas"]["Audience"];
 export type AnnouncementDraft = components["schemas"]["AnnouncementDraft"];
 export type AnnouncementCheck = components["schemas"]["AnnouncementCheck"];
+export type AnnouncementKind = AnnouncementAudience["kind"];
 
 const KEY = ["admin", "announcements"] as const;
 const AUDIENCE_KEY = ["admin", "announcements", "audience"] as const;
@@ -33,12 +34,13 @@ export function useAnnouncements() {
 }
 
 /** Кому объявление уйдёт сейчас — по языкам, и можно ли отправлять. */
-export function useAnnouncementAudience() {
+export function useAnnouncementAudience(kind: AnnouncementKind = "important") {
   return useQuery({
-    queryKey: AUDIENCE_KEY,
+    queryKey: [...AUDIENCE_KEY, kind],
     queryFn: async () => {
       const { data, error } = await api.GET(
         "/api/v1/admin/announcements/audience",
+        { params: { query: { kind } } },
       );
       if (error || !data) throw error ?? new Error("Empty audience");
       return data;

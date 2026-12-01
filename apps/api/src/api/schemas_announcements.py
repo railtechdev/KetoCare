@@ -10,11 +10,11 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
-from core.announcements import LABEL_MAX, TEXT_MAX
+from core.announcements import LABEL_MAX, TEXT_MAX, Kind
 
-AnnouncementStatus = Literal["sending", "done", "stopped"]
+AnnouncementStatus = Literal["scheduled", "sending", "done", "stopped", "cancelled"]
 
 
 class AnnouncementDraft(BaseModel):
@@ -25,6 +25,10 @@ class AnnouncementDraft(BaseModel):
     button_url: str | None = Field(default=None, max_length=512)
     button_label_ru: str | None = Field(default=None, max_length=LABEL_MAX)
     button_label_uz: str | None = Field(default=None, max_length=LABEL_MAX)
+    #: `important` — every family; `news` — not those who turned news off.
+    kind: Kind = "important"
+    #: Send later, at this moment; `None` — now.
+    scheduled_for: AwareDatetime | None = None
 
 
 class AnnouncementInput(AnnouncementDraft):
@@ -35,9 +39,12 @@ class AnnouncementInput(AnnouncementDraft):
 class Audience(BaseModel):
     """How many family chats an announcement reaches now, by language."""
 
+    kind: Kind
     total: int
     ru: int
     uz: int
+    #: News only: family chats left out because the adult turned news off.
+    opted_out: int
     #: No bot is connected: there is nothing to send with.
     bot_connected: bool
     #: An announcement is still going out: the next one waits for it.
@@ -78,7 +85,12 @@ class AnnouncementView(BaseModel):
     button_url: str | None
     button_label_ru: str | None
     button_label_uz: str | None
+    kind: Kind
     status: AnnouncementStatus
+    #: Scheduled for this moment; `None` — sent when written.
+    scheduled_for: datetime | None
+    #: When sending began; `None` — scheduled and not started yet.
+    started_at: datetime | None
     finished_at: datetime | None
     #: `stopped`: `admin`, or Telegram refused the message itself — its reason.
     stop_reason: str | None
@@ -88,3 +100,29 @@ class AnnouncementView(BaseModel):
 class AnnouncementPage(BaseModel):
     items: list[AnnouncementView]
     total: int
+
+
+class FamilyAnnouncement(BaseModel):
+    """One message of the clinic as a family reads it, in its language."""
+
+    id: uuid.UUID
+    kind: Kind
+    #: The text without the chat header: the screen has its own title.
+    text: str
+    button_url: str | None
+    button_label: str | None
+    sent_at: datetime
+    unread: bool
+
+
+class FamilyAnnouncements(BaseModel):
+    items: list[FamilyAnnouncement]
+    #: Sent since the list was last opened (news not counted if turned off).
+    unread: int
+
+
+class NotificationSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    #: Clinic news in Telegram. Important messages come regardless.
+    news: bool

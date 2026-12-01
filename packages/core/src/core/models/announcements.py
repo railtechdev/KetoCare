@@ -7,6 +7,10 @@ a worker restarted halfway resumes with the chats still pending. A chat whose
 message Telegram took but whose answer was lost in transit may get it twice —
 the only repeat possible.
 
+An announcement is `important` (every family) or `news` (a family may turn
+news off), and may be scheduled for later: its recipients are taken when it
+starts, not when it is written (stage 2).
+
 No child and no person is stored with a delivery — only the chat and its
 language. The administrator reads counts, never the chats.
 """
@@ -36,13 +40,20 @@ class Announcement(Base, UUIDPkMixin, CreatedAtMixin):
     __tablename__ = "announcements"
     __table_args__ = (
         CheckConstraint(
-            "status IN ('sending', 'done', 'stopped')", name="announcements_status_known"
+            "status IN ('scheduled', 'sending', 'done', 'stopped', 'cancelled')",
+            name="announcements_status_known",
+        ),
+        CheckConstraint("kind IN ('important', 'news')", name="announcements_kind_known"),
+        CheckConstraint(
+            "status <> 'scheduled' OR scheduled_for IS NOT NULL",
+            name="announcements_scheduled_has_time",
         ),
         CheckConstraint(
             "button_url IS NULL OR button_label_ru IS NOT NULL",
             name="announcements_button_has_label",
         ),
         Index("ix_announcements_created_at", "created_at"),
+        Index("ix_announcements_started_at", "started_at"),
     )
 
     created_by: Mapped[uuid.UUID] = mapped_column(
@@ -54,10 +65,22 @@ class Announcement(Base, UUIDPkMixin, CreatedAtMixin):
     button_url: Mapped[str | None] = mapped_column(String(512))
     button_label_ru: Mapped[str | None] = mapped_column(String(64))
     button_label_uz: Mapped[str | None] = mapped_column(String(64))
-    #: `sending` while any delivery is pending, then `done`. `stopped` — the
+    #: `important` goes to every family chat; `news` skips the adults who
+    #: turned news off (`users.news_opt_out`).
+    kind: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="important", server_default="important"
+    )
+    #: `scheduled` until `scheduled_for`, then the recipients are taken and it
+    #: is `sending` while any delivery is pending, then `done`. `stopped` — the
     #: administrator stopped it, or Telegram refused the message itself (not a
-    #: chat): the chats still pending get nothing.
+    #: chat): the chats still pending get nothing. `cancelled` — a scheduled one
+    #: called off before its time; nobody got it.
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="sending")
+    #: When a scheduled announcement is due; `None` — sent at once.
+    scheduled_for: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: When the recipients were taken and sending began: the moment families
+    #: see as "sent" in the Mini App. `None` — not started yet.
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     #: Why it stopped: `admin`, or Telegram's refusal cut short.
     stop_reason: Mapped[str | None] = mapped_column(String(128))

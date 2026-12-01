@@ -82,7 +82,8 @@ class WorkerSettingsARQ:
         # Every five minutes, offset from the reminders: a daily budget can go
         # from 80 % to empty within an hour of a large recipe file (ADR-0081).
         # Picks up an announcement a lost job left half-sent (ADR-0097).
-        cron(resume_announcements, minute={4, 9, 14, 19, 24, 29, 34, 39, 44, 49, 54, 59}),
+        # Every minute: a scheduled announcement starts on time, not up to five late.
+        cron(resume_announcements, second=30),
         cron(watch_ai_budgets, minute={2, 7, 12, 17, 22, 27, 32, 37, 42, 47, 52, 57}),
     ]
     redis_settings = RedisSettings.from_dsn(_settings.redis_url)

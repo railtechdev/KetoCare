@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import type { SettingsSection } from "../../lib/launchTarget";
 import { homeScreenShortcut } from "../../lib/telegram";
 import { useTelegramBack } from "../../lib/useTelegram";
+import { NewsSettingsBlock } from "../announcements/NewsSettingsBlock";
 import { ClinicPhone } from "../clinic/ClinicPhone";
 import { useClinicPhone } from "../clinic/useClinicPhone";
 import { FamilyBlock } from "../family/FamilyBlock";
@@ -81,6 +82,7 @@ export function SettingsScreen({
       <div id="settings-reminders" className="scroll-mt-4">
         <RemindersBlock session={session} />
       </div>
+      <NewsSettingsBlock />
       <div id="settings-family" className="scroll-mt-4">
         <FamilyBlock session={session} />
       </div>

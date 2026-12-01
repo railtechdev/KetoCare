@@ -25,6 +25,8 @@ vi.mock("../../lib/api", async (importOriginal) => {
 i18n.addResourceBundle("ru", "admin", adminRu, true, true);
 
 const AUDIENCE: AnnouncementAudience = {
+  kind: "important",
+  opted_out: 0,
   total: 23,
   ru: 15,
   uz: 8,
@@ -42,7 +44,10 @@ const SENT: Announcement = {
   button_url: "https://t.me/ketocare_new_bot",
   button_label_ru: "Открыть",
   button_label_uz: "Ochish",
+  kind: "important",
   status: "done",
+  scheduled_for: null,
+  started_at: "2026-11-30T10:00:00Z",
   finished_at: "2026-11-30T10:01:00Z",
   stop_reason: null,
   counts: {
@@ -221,6 +226,8 @@ describe("AnnouncementsPanel", () => {
           button_url: null,
           button_label_ru: null,
           button_label_uz: null,
+          kind: "important",
+          scheduled_for: null,
           acknowledged_warnings: false,
         },
       }),
@@ -262,5 +269,125 @@ describe("AnnouncementsPanel", () => {
         }),
       ),
     );
+  });
+
+  it("schedules news for later and says when it goes", async () => {
+    serve();
+    (api.POST as Mock).mockImplementation((path: string) =>
+      Promise.resolve({
+        data: path.endsWith("/check") ? checkResult() : SENT,
+      }),
+    );
+    const user = userEvent.setup();
+    render(<AnnouncementsPanel />, { wrapper });
+    await user.click(
+      await screen.findByRole("button", { name: "Новое объявление" }),
+    );
+    await user.click(screen.getByRole("radio", { name: "Новости" }));
+    expect(
+      screen.getByText(/Не получат семьи, отключившие новости/),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("radio", { name: "Запланировать" }));
+    const at = screen.getByLabelText("Дата и время отправки");
+    await user.clear(at);
+    await user.type(at, "2030-01-15T10:30");
+    await user.type(screen.getByLabelText("На русском"), "Новый раздел.");
+    await user.type(
+      screen.getByLabelText("На узбекском (латиницей)"),
+      "Yangi bo‘lim.",
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Проверить и отправить" }),
+    );
+
+    const dialog = await screen.findByRole("alertdialog");
+    expect(
+      within(dialog).getByText("Запланировать объявление?"),
+    ).toBeInTheDocument();
+    await user.click(
+      within(dialog).getByRole("button", { name: "Запланировать" }),
+    );
+    await waitFor(() =>
+      expect(api.POST).toHaveBeenLastCalledWith(
+        "/api/v1/admin/announcements",
+        expect.objectContaining({
+          body: expect.objectContaining({
+            kind: "news",
+            scheduled_for: new Date("2030-01-15T10:30").toISOString(),
+          }),
+        }),
+      ),
+    );
+  });
+
+  it("refuses a time in the past before asking the server", async () => {
+    serve();
+    const user = userEvent.setup();
+    render(<AnnouncementsPanel />, { wrapper });
+    await user.click(
+      await screen.findByRole("button", { name: "Новое объявление" }),
+    );
+    await user.click(screen.getByRole("radio", { name: "Запланировать" }));
+    const at = screen.getByLabelText("Дата и время отправки");
+    await user.clear(at);
+    await user.type(at, "2020-01-15T10:30");
+    await user.type(screen.getByLabelText("На русском"), "Текст.");
+    await user.type(screen.getByLabelText("На узбекском (латиницей)"), "Matn.");
+    await user.click(
+      screen.getByRole("button", { name: "Проверить и отправить" }),
+    );
+    expect(
+      (await screen.findAllByText("Укажите дату и время в будущем.")).length,
+    ).toBeGreaterThan(0);
+    expect(api.POST).not.toHaveBeenCalled();
+  });
+
+  it("cancels a scheduled announcement", async () => {
+    const scheduled: Announcement = {
+      ...SENT,
+      kind: "news",
+      status: "scheduled",
+      scheduled_for: "2030-01-15T05:30:00Z",
+      started_at: null,
+      finished_at: null,
+      counts: { ...SENT.counts, total: 0, delivered: 0, blocked: 0 },
+    };
+    serve(AUDIENCE, [scheduled]);
+    (api.POST as Mock).mockResolvedValue({
+      data: { ...scheduled, status: "cancelled" },
+    });
+    const user = userEvent.setup();
+    render(<AnnouncementsPanel />, { wrapper });
+
+    expect(await screen.findByText(/Уйдёт .* тем семьям/)).toBeInTheDocument();
+    expect(screen.queryByText(/Доставлено/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Отменить" }));
+    const dialog = await screen.findByRole("alertdialog");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Отменить объявление" }),
+    );
+    await waitFor(() =>
+      expect(api.POST).toHaveBeenCalledWith(
+        "/api/v1/admin/announcements/{announcement_id}/stop",
+        { params: { path: { announcement_id: "a1" } } },
+      ),
+    );
+  });
+
+  it("shows how many families turned news off", async () => {
+    (api.GET as Mock).mockImplementation(
+      (path: string, init?: { params?: { query?: { kind?: string } } }) =>
+        Promise.resolve({
+          data: path.endsWith("/audience")
+            ? init?.params?.query?.kind === "news"
+              ? { ...AUDIENCE, kind: "news", total: 20, opted_out: 3 }
+              : AUDIENCE
+            : { items: [], total: 0 },
+        }),
+    );
+    render(<AnnouncementsPanel />, { wrapper });
+    expect(
+      await screen.findByText(/Новости отключили: 3\./),
+    ).toBeInTheDocument();
   });
 });

@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 
 import { TelegramConfirmDialog } from "../../components/TelegramConfirmDialog";
 import { hasUnsavedInput } from "../../lib/telegram";
+import { ClinicMessagesButton } from "../announcements/ClinicMessagesButton";
 import type { Session } from "./useSession";
 
 /**
@@ -19,16 +20,19 @@ import type { Session } from "./useSession";
  * могут оказаться под именем другого.
  *
  * Шестерёнка — вход в настройки и вне Telegram, и в старом клиенте, где
- * пункта «Настройки» в меню приложения нет (ADR-0075).
+ * пункта «Настройки» в меню приложения нет (ADR-0075). Колокольчик рядом —
+ * сообщения клиники с числом непрочитанных (ADR-0097, этап 2).
  */
 export function ChildSwitcher({
   session,
   onSwitch,
   onOpenSettings,
+  onOpenMessages,
 }: {
   session: Session;
   onSwitch: (patientId: string) => void;
   onOpenSettings?: () => void;
+  onOpenMessages?: () => void;
 }) {
   const { t } = useTranslation();
   const id = useId();
@@ -83,6 +87,9 @@ export function ChildSwitcher({
           setAsked(null);
         }}
       />
+      {onOpenMessages !== undefined && (
+        <ClinicMessagesButton onOpen={onOpenMessages} />
+      )}
       {onOpenSettings !== undefined && (
         <Button
           type="button"

@@ -12,8 +12,10 @@ import {
   FormFooter,
   FormSheet,
   Section,
+  SegmentedControl,
   StatusNote,
   formatOccurredAt,
+  toDateTimeLocalInput,
 } from "@ketocare/ui";
 import { TriangleAlert } from "lucide-react";
 import { useId, useState } from "react";
@@ -39,6 +41,7 @@ import {
   type AnnouncementAudience,
   type AnnouncementCheck,
   type AnnouncementDraft,
+  type AnnouncementKind,
 } from "./useAnnouncements";
 
 /** Те же пределы, что у сервера (`core.announcements`). */
@@ -48,7 +51,8 @@ const LABEL_MAX = 40;
 /**
  * «Объявления» (ADR-0097): сообщение клиники всем семьям в Telegram, каждой
  * на её языке. Администратор видит тексты и счётчики доставки — кому именно
- * ушло, остаётся на сервере.
+ * ушло, остаётся на сервере. «Важное» уходит всем, «Новости» — не отказавшимся;
+ * объявление можно запланировать (этап 2).
  */
 export function AnnouncementsPanel() {
   const { t } = useTranslation("admin");
@@ -56,8 +60,8 @@ export function AnnouncementsPanel() {
   const list = useAnnouncements();
   const [composing, setComposing] = useState(false);
   const ready = audience.data;
-  const blocked =
-    !ready || !ready.bot_connected || ready.sending || ready.total === 0;
+  // Пока предыдущее уходит, новое можно запланировать — форма открыта.
+  const blocked = !ready || !ready.bot_connected || ready.total === 0;
 
   return (
     <>
@@ -132,6 +136,7 @@ export function AnnouncementsPanel() {
 
 function AudienceFacts({ audience }: { audience: AnnouncementAudience }) {
   const { t } = useTranslation("admin");
+  const news = useAnnouncementAudience("news");
 
   if (!audience.bot_connected) {
     return (
@@ -155,6 +160,8 @@ function AudienceFacts({ audience }: { audience: AnnouncementAudience }) {
           ru: audience.ru,
           uz: audience.uz,
         })}
+        {(news.data?.opted_out ?? 0) > 0 &&
+          ` ${t("announcements.audience.optedOut", { count: news.data?.opted_out })}`}
       </p>
       {audience.sending && (
         <p className="m-0 text-muted-foreground">
@@ -177,47 +184,60 @@ function AnnouncementItem({ item }: { item: Announcement }) {
   const { counts } = item;
   const stop = useStopAnnouncement();
   const [confirmingStop, setConfirmingStop] = useState(false);
+  const scheduledFor = item.scheduled_for
+    ? formatOccurredAt(new Date(item.scheduled_for))
+    : null;
+  const started = item.started_at !== null;
 
   return (
     <article className="flex flex-col gap-2 rounded-lg border border-border p-4">
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <span className="font-medium">
-          {formatOccurredAt(new Date(item.created_at))}
+          {formatOccurredAt(new Date(item.started_at ?? item.created_at))}
         </span>
         <span className="text-muted-foreground">
           {item.created_by_name ?? t("announcements.history.someone")}
         </span>
-        <Badge
-          variant={
-            item.status === "sending"
-              ? "secondary"
-              : item.status === "stopped"
-                ? "destructive"
-                : "outline"
-          }
-        >
+        <Badge variant={STATUS_BADGE[item.status]}>
           {t(`announcements.status.${item.status}`)}
         </Badge>
+        <Badge variant="outline">{t(`announcements.kind.${item.kind}`)}</Badge>
       </div>
-      <p className="m-0 text-sm">
-        {t("announcements.history.delivered", {
-          delivered: counts.delivered,
-          total: counts.total,
-        })}
-        {counts.pending > 0 &&
-          ` · ${t(
-            item.status === "stopped"
-              ? "announcements.history.notSent"
-              : "announcements.history.pending",
-            { count: counts.pending },
-          )}`}
-        {counts.blocked > 0 &&
-          ` · ${t("announcements.history.blocked", { count: counts.blocked })}`}
-        {counts.failed > 0 &&
-          ` · ${t("announcements.history.failed", { count: counts.failed })}`}
-        {counts.skipped > 0 &&
-          ` · ${t("announcements.history.skipped", { count: counts.skipped })}`}
-      </p>
+      {item.status === "scheduled" && scheduledFor && (
+        <p className="m-0 text-sm">
+          {t("announcements.history.scheduledFor", { when: scheduledFor })}
+        </p>
+      )}
+      {item.status === "cancelled" && (
+        <p className="m-0 text-sm text-muted-foreground">
+          {t(
+            item.stop_reason === "missed"
+              ? "announcements.history.missed"
+              : "announcements.history.cancelled",
+          )}
+        </p>
+      )}
+      {started && (
+        <p className="m-0 text-sm">
+          {t("announcements.history.delivered", {
+            delivered: counts.delivered,
+            total: counts.total,
+          })}
+          {counts.pending > 0 &&
+            ` · ${t(
+              item.status === "stopped"
+                ? "announcements.history.notSent"
+                : "announcements.history.pending",
+              { count: counts.pending },
+            )}`}
+          {counts.blocked > 0 &&
+            ` · ${t("announcements.history.blocked", { count: counts.blocked })}`}
+          {counts.failed > 0 &&
+            ` · ${t("announcements.history.failed", { count: counts.failed })}`}
+          {counts.skipped > 0 &&
+            ` · ${t("announcements.history.skipped", { count: counts.skipped })}`}
+        </p>
+      )}
       {item.status === "stopped" && (
         <p className="m-0 text-sm text-muted-foreground">
           {item.stop_reason === "admin"
@@ -236,11 +256,30 @@ function AnnouncementItem({ item }: { item: Announcement }) {
             open={confirmingStop}
             onOpenChange={setConfirmingStop}
             title={t("announcements.stop.title", {
-              when: formatOccurredAt(new Date(item.created_at)),
+              when: formatOccurredAt(
+                new Date(item.started_at ?? item.created_at),
+              ),
             })}
             description={t("announcements.stop.description")}
             confirmLabel={t("announcements.stop.action")}
             cancelLabel={t("common:actions.cancel")}
+            destructive
+            onConfirm={() => stop.mutate(item.id)}
+          />
+        </div>
+      )}
+      {item.status === "scheduled" && (
+        <div>
+          <Button variant="outline" onClick={() => setConfirmingStop(true)}>
+            {t("announcements.cancel.action")}
+          </Button>
+          <ConfirmDialog
+            open={confirmingStop}
+            onOpenChange={setConfirmingStop}
+            title={t("announcements.cancel.title", { when: scheduledFor })}
+            description={t("announcements.cancel.description")}
+            confirmLabel={t("announcements.cancel.confirm")}
+            cancelLabel={t("common:actions.close")}
             destructive
             onConfirm={() => stop.mutate(item.id)}
           />
@@ -286,9 +325,20 @@ function MessageText({ label, text }: { label: string; text: string }) {
   );
 }
 
+const STATUS_BADGE = {
+  scheduled: "secondary",
+  sending: "secondary",
+  done: "outline",
+  stopped: "destructive",
+  cancelled: "outline",
+} as const satisfies Record<Announcement["status"], string>;
+
 function formSchema(uzRequired: boolean) {
   return z
     .object({
+      kind: z.enum(["important", "news"]),
+      when: z.enum(["now", "later"]),
+      scheduled_at: z.string(),
       text_ru: z.string().trim().min(1).max(TEXT_MAX),
       text_uz: z.string().trim().max(TEXT_MAX),
       button_url: z.string().trim().max(512),
@@ -296,6 +346,20 @@ function formSchema(uzRequired: boolean) {
       button_label_uz: z.string().trim().max(LABEL_MAX),
     })
     .superRefine((values, ctx) => {
+      if (values.when === "later") {
+        const at = new Date(values.scheduled_at);
+        if (
+          !values.scheduled_at ||
+          Number.isNaN(at.getTime()) ||
+          at <= new Date()
+        ) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["scheduled_at"],
+            message: "future",
+          });
+        }
+      }
       if (uzRequired && !values.text_uz) {
         ctx.addIssue({
           code: "custom",
@@ -337,7 +401,20 @@ function toDraft(values: FormValues): AnnouncementDraft {
     button_url: url,
     button_label_ru: url ? values.button_label_ru || null : null,
     button_label_uz: url ? values.button_label_uz || null : null,
+    kind: values.kind,
+    scheduled_for:
+      values.when === "later"
+        ? new Date(values.scheduled_at).toISOString()
+        : null,
   };
+}
+
+/** Завтра в 10:00 — разумное начальное время отложенной отправки. */
+function tomorrowMorning(): string {
+  const at = new Date();
+  at.setDate(at.getDate() + 1);
+  at.setHours(10, 0, 0, 0);
+  return toDateTimeLocalInput(at);
 }
 
 function AnnouncementForm({
@@ -361,10 +438,14 @@ function AnnouncementForm({
     register,
     handleSubmit,
     watch,
+    setValue,
     formState: { errors, submitCount },
   } = useForm<FormValues>({
     resolver: zodResolver(formSchema(audience.uz > 0)),
     defaultValues: {
+      kind: "important",
+      when: "now",
+      scheduled_at: tomorrowMorning(),
       text_ru: "",
       text_uz: "",
       button_url: "",
@@ -375,6 +456,8 @@ function AnnouncementForm({
     reValidateMode: "onBlur",
   });
   const withButton = Boolean(watch("button_url")?.trim());
+  const kind = watch("kind");
+  const when = watch("when");
   const warnings = checked?.result.warnings ?? [];
 
   const errorText = {
@@ -385,6 +468,7 @@ function AnnouncementForm({
     button_url: errors.button_url && t("announcements.errors.url"),
     button_label_ru: errors.button_label_ru && t("announcements.errors.label"),
     button_label_uz: errors.button_label_uz && t("announcements.errors.label"),
+    scheduled_at: errors.scheduled_at && t("announcements.errors.scheduledFor"),
   };
 
   const onSubmit = handleSubmit((values) => {
@@ -408,6 +492,7 @@ function AnnouncementForm({
       <FormErrorSummary
         title={t("errorSummary.title")}
         items={errorSummaryItems(submitCount, [
+          [`${ids}-at`, errorText.scheduled_at],
           [`${ids}-ru`, errorText.text_ru],
           [`${ids}-uz`, errorText.text_uz],
           [`${ids}-url`, errorText.button_url],
@@ -416,6 +501,54 @@ function AnnouncementForm({
         ])}
         focusKey={submitCount}
       />
+      <Section title={t("announcements.form.kindTitle")}>
+        <div className="flex flex-col gap-1">
+          <span className="text-sm font-medium">
+            {t("announcements.kind.label")}
+          </span>
+          <SegmentedControl<AnnouncementKind>
+            label={t("announcements.kind.label")}
+            value={kind}
+            onChange={(value) => setValue("kind", value)}
+            items={[
+              { value: "important", label: t("announcements.kind.important") },
+              { value: "news", label: t("announcements.kind.news") },
+            ]}
+          />
+          <p className="m-0 text-sm text-muted-foreground">
+            {t(
+              kind === "news"
+                ? "announcements.kind.newsHint"
+                : "announcements.kind.importantHint",
+            )}
+          </p>
+        </div>
+        <div className="flex flex-col gap-1">
+          <span className="text-sm font-medium">
+            {t("announcements.when.label")}
+          </span>
+          <SegmentedControl<"now" | "later">
+            label={t("announcements.when.label")}
+            value={when}
+            onChange={(value) => setValue("when", value)}
+            items={[
+              { value: "now", label: t("announcements.when.now") },
+              { value: "later", label: t("announcements.when.later") },
+            ]}
+          />
+        </div>
+        {when === "later" && (
+          <Field
+            id={`${ids}-at`}
+            type="datetime-local"
+            label={t("announcements.when.at")}
+            hint={t("announcements.when.atHint")}
+            error={errorText.scheduled_at}
+            {...register("scheduled_at")}
+          />
+        )}
+      </Section>
+
       <Section title={t("announcements.form.textTitle")}>
         <StatusNote>{t("announcements.form.serviceOnly")}</StatusNote>
         <TextAreaField
@@ -514,13 +647,29 @@ function AnnouncementForm({
         <ConfirmDialog
           open={confirming}
           onOpenChange={setConfirming}
-          title={t("announcements.confirm.title")}
-          description={t("announcements.confirm.description", {
-            total: checked.result.audience.total,
-            ru: checked.result.audience.ru,
-            uz: checked.result.audience.uz,
-          })}
-          confirmLabel={t("announcements.confirm.send")}
+          title={t(
+            checked.draft.scheduled_for
+              ? "announcements.confirm.titleScheduled"
+              : "announcements.confirm.title",
+          )}
+          description={t(
+            checked.draft.scheduled_for
+              ? "announcements.confirm.descriptionScheduled"
+              : "announcements.confirm.description",
+            {
+              total: checked.result.audience.total,
+              ru: checked.result.audience.ru,
+              uz: checked.result.audience.uz,
+              when: checked.draft.scheduled_for
+                ? formatOccurredAt(new Date(checked.draft.scheduled_for))
+                : "",
+            },
+          )}
+          confirmLabel={t(
+            checked.draft.scheduled_for
+              ? "announcements.confirm.schedule"
+              : "announcements.confirm.send",
+          )}
           cancelLabel={t("common:actions.cancel")}
           onConfirm={() =>
             send.mutate(

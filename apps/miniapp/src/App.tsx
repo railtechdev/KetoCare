@@ -19,6 +19,7 @@ import {
 } from "@ketocare/ui";
 import { TabBar, type TabBarItem } from "./components/TabBar";
 import { SectionErrorBoundary } from "./components/SectionErrorBoundary";
+import { ClinicMessagesScreen } from "./features/announcements/ClinicMessagesScreen";
 import type { CreatableKind } from "./features/diary/useDiary";
 import { ChildSwitcher } from "./features/session/ChildSwitcher";
 import { SessionGate } from "./features/session/SessionGate";
@@ -161,6 +162,8 @@ export function Screens({
       ? { section: launch.section }
       : null,
   );
+  // Сообщения клиники — экраном поверх вкладок, как настройки (ADR-0097).
+  const [messages, setMessages] = useState(false);
   // Прокрутка у окна одна на все вкладки: без памяти вкладка открывалась бы
   // на высоте предыдущей.
   const scrollByTab = useRef(new Map<TabId | "settings", number>());
@@ -211,13 +214,28 @@ export function Screens({
       window.scrollTo(0, scrollByTab.current.get("settings") ?? 0);
     });
   }, []);
-  useSettingsButton(() => openSettings());
+  const openMessages = useCallback(() => {
+    scrollByTab.current.set("settings", window.scrollY);
+    setMessages(true);
+    window.scrollTo(0, 0);
+  }, []);
+  const closeMessages = useCallback(() => {
+    setMessages(false);
+    requestAnimationFrame(() => {
+      window.scrollTo(0, scrollByTab.current.get("settings") ?? 0);
+    });
+  }, []);
+  useSettingsButton(() => {
+    setMessages(false);
+    openSettings();
+  });
   // Пока поле вопроса помощнику в фокусе на телефоне, полоса вкладок уходит:
   // открытая клавиатура и так оставляет переписке мало места (П2).
   const keyboard = useKeyboardState();
 
   const navigate = useCallback(
     (target: LaunchTarget) => {
+      setMessages(false);
       if ("settings" in target) {
         openSettings(target.section);
         return;
@@ -255,11 +273,18 @@ export function Screens({
             onClose={closeSettings}
           />
         )}
-        <div hidden={settings !== null} className="flex flex-1 flex-col">
+        {messages && settings === null && (
+          <ClinicMessagesScreen onClose={closeMessages} />
+        )}
+        <div
+          hidden={settings !== null || messages}
+          className="flex flex-1 flex-col"
+        >
           <ChildSwitcher
             session={session}
             onSwitch={onSwitchChild}
             onOpenSettings={() => openSettings()}
+            onOpenMessages={openMessages}
           />
           <div className="flex-1">
             {/* Пока чанк вкладки едет — скелетон, а не пустота: в Telegram
@@ -269,7 +294,9 @@ export function Screens({
               // `hidden` убирает скрытую вкладку и из дерева доступности: её
               // заголовок и поля не мешают программе чтения с экрана.
               <div key={id} hidden={id !== tab} data-tab={id}>
-                <TabVisibleContext value={id === tab && settings === null}>
+                <TabVisibleContext
+                  value={id === tab && settings === null && !messages}
+                >
                   {/* Своя граница ожидания у каждой вкладки: чанк новой
                     вкладки не должен прятать уже открытые за скелетоном. */}
                   <SectionErrorBoundary>
