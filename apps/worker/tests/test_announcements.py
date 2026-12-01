@@ -188,12 +188,17 @@ class TestSend:
         }
         first = await announcements.send_announcement({}, str(announcement_id))
         assert await _status(sessionmaker, announcement_id) == "sending"
-        assert first >= 1
 
+        # The queue order is the delivery ids (random UUIDs): the 502 chat may
+        # come first or last. What matters: the run stopped at it, and the
+        # chats before it were delivered once.
         calls_before = list(sent["calls"])
+        assert calls_before[-1][0] == 7_100_000_002
+        delivered_first = {call[0] for call in calls_before if call[0] != 7_100_000_002}
+        assert first == len(delivered_first)
+
         await announcements.resume_announcements({})
         resumed = [call[0] for call in sent["calls"][len(calls_before) :]]
-        delivered_first = {call[0] for call in calls_before if call[0] != 7_100_000_002}
         assert not delivered_first & set(resumed)
         assert set((await _statuses(sessionmaker, announcement_id)).values()) == {"delivered"}
         assert await _status(sessionmaker, announcement_id) == "done"
