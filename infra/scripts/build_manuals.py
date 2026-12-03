@@ -125,7 +125,9 @@ def split_front_matter(text: str) -> tuple[dict[str, str], str]:
 
 
 #: A paragraph that holds nothing but images: a screenshot (or a row of them).
-SCREENSHOTS = re.compile(r"<p>((?:\s*<img [^>]*>\s*)+)</p>")
+# One way to match: images separated by whitespace, nothing optional at both
+# ends of a repeated group (CodeQL py/redos flagged the earlier form).
+SCREENSHOTS = re.compile(r"<p>(<img [^>]*>(?:\s*<img [^>]*>)*)\s*</p>")
 IMAGE = re.compile(r"<img [^>]*>")
 ATTR = re.compile(r'(alt|title)="([^"]*)"')
 
