@@ -35,11 +35,12 @@ export const TELEGRAM_SECOND_CHAT_ID = 777_000_778;
 export function signedInitData(
   userId: number = TELEGRAM_USER_ID,
   at: Date = new Date(),
+  firstName: string = "Прогон",
 ): string {
   const fields: Record<string, string> = {
     user: JSON.stringify({
       id: userId,
-      first_name: "Прогон",
+      first_name: firstName,
       language_code: "ru",
     }),
     auth_date: String(Math.floor(at.getTime() / 1000)),

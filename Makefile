@@ -287,6 +287,14 @@ kb-check: ## Проверить статьи базы знаний, не тро�
 manuals: ## Собрать руководства пользователя (docs/manuals) в PDF — dist/manuals
 	uv run python infra/scripts/build_manuals.py
 
+.PHONY: manuals-screens
+manuals-screens: check-env ## Снять скриншоты для руководств на отдельной демо-базе → docs/manuals/img
+	@# Свои порты и своя база Redis: запущенные make api / make web не мешают.
+	@# База — <имя>_manuals рядом с рабочей; сид пересоздаёт её при каждом запуске.
+	WEB_PORT=5183 MINIAPP_PORT=5184 API_PROXY_TARGET=http://127.0.0.1:8011 \
+		REDIS_URL=redis://localhost:$(REDIS_PORT)/5 \
+		pnpm --filter @ketocare/e2e exec playwright test -c playwright.manuals.config.ts
+
 .PHONY: e2e
 e2e: check-env ## Сквозные тесты Playwright (требует make dev)
 	@# Сид запускает сама конфигурация Playwright (globalSetup): так он

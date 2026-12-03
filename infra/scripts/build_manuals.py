@@ -74,6 +74,12 @@ th { background: #eee; }
 tr { page-break-inside: avoid; }
 code { font-family: "DejaVu Sans Mono", monospace; font-size: 9pt; }
 img { max-width: 100%; border: 0.5pt solid #bbb; }
+figure { margin: 4mm 0 5mm; text-align: center; page-break-inside: avoid; }
+figure img { max-height: 115mm; }
+figcaption { font-size: 9pt; color: #333; margin-top: 1.5mm; }
+figure.row .shot { display: inline-block; width: 31%; margin: 0 1%; vertical-align: top; }
+figure.row .shot img { width: 100%; max-height: none; }
+figure.row .shot span { display: block; font-size: 8.5pt; color: #555; margin-top: 1mm; }
 a { color: #0b4f8a; }
 blockquote { margin: 4mm 0; padding: 2mm 4mm; border-left: 3pt solid #b45309;
              background: #fff7ed; page-break-inside: avoid; }
@@ -118,13 +124,53 @@ def split_front_matter(text: str) -> tuple[dict[str, str], str]:
     return meta, text[match.end() :]
 
 
+#: A paragraph that holds nothing but images: a screenshot (or a row of them).
+SCREENSHOTS = re.compile(r"<p>((?:\s*<img [^>]*>\s*)+)</p>")
+IMAGE = re.compile(r"<img [^>]*>")
+ATTR = re.compile(r'(alt|title)="([^"]*)"')
+
+
+def figures(content: str) -> str:
+    """Turn screenshot paragraphs into numbered figures.
+
+    Captions follow GOST 2.105: «Рисунок N — <alt text>». Several images in one
+    paragraph (phone screens) stand in a row, each labelled with its alt text,
+    and the row's caption comes from the first image's title.
+    """
+
+    number = 0
+
+    def figure(match: re.Match[str]) -> str:
+        nonlocal number
+        number += 1
+        images = IMAGE.findall(match.group(1))
+        attrs = [dict(ATTR.findall(image)) for image in images]
+        if len(images) == 1:
+            return (
+                f"<figure>{images[0]}"
+                f"<figcaption>Рисунок {number} — {attrs[0].get('alt', '')}</figcaption></figure>"
+            )
+        cells = "".join(
+            f'<span class="shot">{image.replace(f' title="{a.get("title", "")}"', "")}'
+            f"<span>{a.get('alt', '')}</span></span>"
+            for image, a in zip(images, attrs, strict=True)
+        )
+        caption = attrs[0].get("title", "")
+        return (
+            f'<figure class="row">{cells}'
+            f"<figcaption>Рисунок {number}{' — ' + caption if caption else ''}</figcaption></figure>"
+        )
+
+    return SCREENSHOTS.sub(figure, content)
+
+
 def render(path: Path, out_dir: Path, built_from: str) -> Path:
     meta, body = split_front_matter(path.read_text(encoding="utf-8"))
     md = markdown.Markdown(
         extensions=["tables", "toc", "sane_lists", "attr_list"],
         extension_configs={"toc": {"toc_depth": "2-3"}},
     )
-    content = md.convert(body)
+    content = figures(md.convert(body))
     # Links to sibling manuals point at their PDF files.
     content = re.sub(r'href="([\w-]+)\.md(#[^"]*)?"', r'href="\1.pdf\2"', content)
     title = html.escape(meta["title"])
@@ -157,7 +203,8 @@ def render(path: Path, out_dir: Path, built_from: str) -> Path:
 {content}
 </body></html>"""
     target = out_dir / f"{path.stem}.pdf"
-    HTML(string=page, base_url=str(path.parent)).write_pdf(target)
+    # The file itself is the base: relative `img/…` resolves next to it.
+    HTML(string=page, base_url=str(path)).write_pdf(target)
     return target
 
 
