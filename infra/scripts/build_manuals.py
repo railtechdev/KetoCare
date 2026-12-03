@@ -25,7 +25,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-import markdown
+from markdown_it import MarkdownIt
 from weasyprint import HTML
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -73,6 +73,10 @@ th, td { border: 0.5pt solid #999; padding: 1.5mm 2mm; vertical-align: top; text
 th { background: #eee; }
 tr { page-break-inside: avoid; }
 code { font-family: "DejaVu Sans Mono", monospace; font-size: 9pt; }
+pre { background: #f5f5f5; border: 0.5pt solid #ccc; padding: 2mm 3mm; margin: 3mm 0;
+      white-space: pre-wrap; overflow-wrap: anywhere; page-break-inside: avoid; }
+pre code { font-size: 8.5pt; }
+li > ul, li > ol { margin-top: 1mm; }
 img { max-width: 100%; border: 0.5pt solid #bbb; }
 figure { margin: 4mm 0 5mm; text-align: center; page-break-inside: avoid; }
 figure img { max-height: 115mm; }
@@ -95,7 +99,7 @@ MEMO_CSS = """
 .memo-head h1 { display: block; font-size: 18pt; margin: 2mm 0 3mm; string-set: title content(); }
 h2:not(:first-of-type) { page-break-before: auto; }
 h2 { font-size: 13pt; margin-top: 6mm; }
-html { font-size: 11pt; }
+html { font-size: 10.5pt; }
 """
 
 
@@ -166,13 +170,52 @@ def figures(content: str) -> str:
     return SCREENSHOTS.sub(figure, content)
 
 
+def convert(body: str) -> tuple[str, str]:
+    """Markdown → (HTML, table of contents).
+
+    CommonMark, the dialect GitHub shows these files in: a nested list needs no
+    four-space indent and a fenced block may sit inside a list item. With the
+    previous parser both silently collapsed into one paragraph — a command
+    glued to the comment of the line above it.
+    """
+
+    md = MarkdownIt("commonmark").enable("table")
+    tokens = md.parse(body)
+    entries: list[tuple[int, str, str]] = []
+    for index, token in enumerate(tokens):
+        if token.type == "heading_open" and token.tag in ("h2", "h3"):
+            anchor = f"sec-{len(entries) + 1}"
+            token.attrSet("id", anchor)
+            entries.append((int(token.tag[1]), anchor, tokens[index + 1].content))
+
+    toc = ["<ul>"]
+    nested = False
+    for level, anchor, title in entries:
+        link = f'<a href="#{anchor}">{html.escape(title)}</a>'
+        if level == 2:
+            if nested:
+                toc.append("</ul>")
+                nested = False
+            if len(toc) > 1:
+                toc.append("</li>")
+            toc.append(f"<li>{link}")
+        else:
+            if not nested:
+                toc.append("<ul>")
+                nested = True
+            toc.append(f"<li>{link}</li>")
+    if nested:
+        toc.append("</ul>")
+    if len(toc) > 1:
+        toc.append("</li>")
+    toc.append("</ul>")
+    return md.renderer.render(tokens, md.options, {}), "".join(toc)
+
+
 def render(path: Path, out_dir: Path, built_from: str) -> Path:
     meta, body = split_front_matter(path.read_text(encoding="utf-8"))
-    md = markdown.Markdown(
-        extensions=["tables", "toc", "sane_lists", "attr_list"],
-        extension_configs={"toc": {"toc_depth": "2-3"}},
-    )
-    content = figures(md.convert(body))
+    content, toc = convert(body)
+    content = figures(content)
     # Links to sibling manuals point at their PDF files.
     content = re.sub(r'href="([\w-]+)\.md(#[^"]*)?"', r'href="\1.pdf\2"', content)
     title = html.escape(meta["title"])
@@ -196,7 +239,7 @@ def render(path: Path, out_dir: Path, built_from: str) -> Path:
   <span class="code-holder">{code}</span>
   {details}
 </section>
-<nav class="toc"><h2>Содержание</h2>{md.toc}</nav>"""
+<nav class="toc"><h2>Содержание</h2>{toc}</nav>"""
     )
     page = f"""<!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><title>{title}</title>
