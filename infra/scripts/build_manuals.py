@@ -75,6 +75,21 @@ tr { page-break-inside: avoid; }
 code { font-family: "DejaVu Sans Mono", monospace; font-size: 9pt; }
 img { max-width: 100%; border: 0.5pt solid #bbb; }
 a { color: #0b4f8a; }
+blockquote { margin: 4mm 0; padding: 2mm 4mm; border-left: 3pt solid #b45309;
+             background: #fff7ed; page-break-inside: avoid; }
+blockquote p { margin: 1mm 0; }
+"""
+
+
+#: The family memo: compact, sections run on.
+MEMO_CSS = """
+@page :first { @top-right { content: none; } }
+.memo-head { border-bottom: 1pt solid #999; margin-bottom: 4mm; }
+.memo-head .product { font-size: 9pt; letter-spacing: .08em; color: #444; }
+.memo-head h1 { display: block; font-size: 18pt; margin: 2mm 0 3mm; string-set: title content(); }
+h2:not(:first-of-type) { page-break-before: auto; }
+h2 { font-size: 13pt; margin-top: 6mm; }
+html { font-size: 11pt; }
 """
 
 
@@ -114,21 +129,31 @@ def render(path: Path, out_dir: Path, built_from: str) -> Path:
     content = re.sub(r'href="([\w-]+)\.md(#[^"]*)?"', r'href="\1.pdf\2"', content)
     title = html.escape(meta["title"])
     code = html.escape(meta["code"])
-    page = f"""<!doctype html>
-<html lang="ru"><head><meta charset="utf-8"><title>{title}</title>
-<style>{CSS}</style></head><body>
-<section class="cover">
-  <div class="product">KETOCARE</div>
-  <h1>{title}</h1>
-  <span class="code-holder">{code}</span>
-  <dl>
+    memo = meta.get("layout") == "memo"
+    details = f"""<dl>
     <dt>Обозначение</dt><dd>{code}</dd>
     <dt>Для кого</dt><dd>{html.escape(meta.get("audience", ""))}</dd>
     <dt>Версия</dt><dd>{built_from}</dd>
     <dt>Дата сборки</dt><dd>{dt.date.today():%d.%m.%Y}</dd>
-  </dl>
+  </dl>"""
+    # A memo is handed out at the visit: no cover page, no contents, sections
+    # follow each other without page breaks.
+    head = (
+        f'<header class="memo-head"><div class="product">KETOCARE</div>'
+        f'<h1>{title}</h1><span class="code-holder">{code}</span></header>'
+        if memo
+        else f"""<section class="cover">
+  <div class="product">KETOCARE</div>
+  <h1>{title}</h1>
+  <span class="code-holder">{code}</span>
+  {details}
 </section>
-<nav class="toc"><h2>Содержание</h2>{md.toc_tokens and md.toc}</nav>
+<nav class="toc"><h2>Содержание</h2>{md.toc}</nav>"""
+    )
+    page = f"""<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><title>{title}</title>
+<style>{CSS}{MEMO_CSS if memo else ""}</style></head><body>
+{head}
 {content}
 </body></html>"""
     target = out_dir / f"{path.stem}.pdf"
