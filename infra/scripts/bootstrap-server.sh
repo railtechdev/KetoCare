@@ -24,7 +24,7 @@
 # Дальше сервер обновляется только выкатом (docs/DEPLOY.md).
 #
 # Чего скрипт НЕ делает намеренно:
-#   • не создаёт .env — окружение приходит из секретов GitHub при каждом деплое;
+#   • не создаёт .env — его собирает выкат из secrets.env и settings.env сервера;
 #   • не запускает первый деплой — он идёт через Actions, чтобы пароль базы,
 #     который postgres принимает только при инициализации пустого тома, сразу
 #     совпал с секретом;
@@ -386,8 +386,8 @@ fi
 
 echo
 echo "Готово: $ENVIRONMENT, $DOMAIN_LANDING."
-echo "  1. Секреты и переменные окружения «$ENVIRONMENT» в GitHub (docs/DEPLOY.md):"
-echo "     DEPLOY_HOST, DEPLOY_USER=$OWNER, DEPLOY_KNOWN_HOSTS, DEPLOY_SSH_KEY и секреты приложения."
+echo "  1. Доступ выката в GitHub заводит infra/scripts/github_environment.py (если ещё не заведён);"
+echo "     он же печатает открытую часть ключа для DEPLOY_PUBKEY. Секретов приложения в GitHub нет."
 echo "  2. Actions → Deploy → Run workflow, окружение «$ENVIRONMENT» — первый выкат."
 [ -f /etc/ketocare/standby ] && echo "  3. Режим ожидания снимает перенос данных: docs/MIGRATION_2026-11.md."
 exit 0
