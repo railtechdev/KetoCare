@@ -7,8 +7,8 @@
     "e2e": "playwright test",
     "install-browsers": "playwright install --with-deps chromium",
     "typecheck": "tsc --noEmit",
-    "format:check": "prettier --check src tests playwright.config.ts global-setup.ts",
-    "format": "prettier --write src tests playwright.config.ts global-setup.ts"
+    "format:check": "prettier --check src tests manuals playwright.config.ts playwright.manuals.config.ts global-setup.ts",
+    "format": "prettier --write src tests manuals playwright.config.ts playwright.manuals.config.ts global-setup.ts"
   },
   "devDependencies": {
     "@playwright/test": "^1.49.0",

@@ -46,6 +46,9 @@ function value(name: string, fallback: string): string {
   return process.env[name] ?? FILE[name] ?? fallback;
 }
 
+/** The same lookup for scripts outside this module (manual screenshots). */
+export const envValue = value;
+
 /**
  * Порт API берётся из `API_PROXY_TARGET` — того же адреса, куда дев-сервер
  * кабинета проксирует `/api`. Отдельной переменной у него нет намеренно: два
