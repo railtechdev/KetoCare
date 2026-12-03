@@ -283,6 +283,10 @@ kb-index: ## Пересобрать индекс базы знаний помо�
 kb-check: ## Проверить статьи базы знаний, не трогая БД
 	uv run python -m core.tools.index_knowledge_base --check
 
+.PHONY: manuals
+manuals: ## Собрать руководства пользователя (docs/manuals) в PDF — dist/manuals
+	uv run python infra/scripts/build_manuals.py
+
 .PHONY: e2e
 e2e: check-env ## Сквозные тесты Playwright (требует make dev)
 	@# Сид запускает сама конфигурация Playwright (globalSetup): так он
